@@ -334,3 +334,10 @@ Imports accept `.js` scripts and `.json` bundles; importing applies bundle `para
 - Taxes are an effective-rate planning approximation. Taxable-account withdrawals are treated as tax-free unless a `grossUpTaxRate` override is supplied; taxable account accrual taxes and capital-gains inclusion rules are not modeled.
 - Scheduled debt interest is paid as part of the scheduled payment; unpaid scheduled amounts are not capitalized. Unfunded expenses and debt payments mark the run as failed.
 - User scripts run in an isolated Web Worker with sensitive global names shadowed. Treat this as fault isolation for your own scenarios, not a security sandbox for untrusted code.
+
+## Deployment (GitHub Pages)
+
+Pushes to `main` (and manual runs via `workflow_dispatch`) build and deploy the production PWA to GitHub Pages via `.github/workflows/deploy-pages.yml`:
+
+- Live URL: `https://matthewhua.ng/fuego/`
+- Base path: `vite.config.ts` reads `VITE_BASE_PATH` (default `/`) and applies it to Vite `base`, the PWA manifest `start_url`/`scope`, and service worker paths. In CI, `actions/configure-pages` supplies the repository base path automatically.
