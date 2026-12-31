@@ -1,0 +1,34 @@
+{
+  "name": "fuego",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Client-side FIRE scenario studio with a sandboxed JavaScript API, Web Worker runner, and offline PWA support.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "preview": "vite preview --port 4173",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "generate:icons": "node scripts/generate-icons.mjs"
+  },
+  "dependencies": {
+    "@monaco-editor/react": "4.7.0",
+    "acorn": "^8.15.0",
+    "monaco-editor": "^0.58.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "recharts": "2.15.4"
+  },
+  "devDependencies": {
+    "@types/node": "22.10.5",
+    "@types/react": "18.3.18",
+    "@types/react-dom": "18.3.5",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.7.3",
+    "vite": "6.4.6",
+    "vite-plugin-pwa": "0.21.2",
+    "vitest": "2.1.9"
+  }
+}

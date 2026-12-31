@@ -1,0 +1,524 @@
+export type TimeStep = 'year' | 'month';
+export type TaxTreatment = 'taxable' | 'tax_free' | 'tax_deferred';
+export type PaymentType = 'amortizing' | 'interest_only' | 'deferred_zero_interest';
+export type FireMode = 'lean' | 'full' | 'fat' | 'coast' | 'barista' | 'flamingo';
+export type AllocationWeights = Record<string, number>;
+
+export type ParamValue = boolean | number | string;
+export type ParamType = 'toggle' | 'number' | 'slider' | 'currency' | 'percent' | 'select' | 'text';
+export type ParamValues = Record<string, ParamValue>;
+
+export interface ParamOption {
+  label: string;
+  value: ParamValue;
+}
+
+/** Script-defined interactive control shown in the Controls panel. */
+export interface ParamDefinition {
+  id: string;
+  type: ParamType;
+  label: string;
+  default: ParamValue;
+  description?: string;
+  group?: string;
+  min?: number;
+  max?: number;
+  step?: number;
+  unit?: string;
+  currency?: string;
+  options?: ParamOption[];
+  /** Show this control only when every entry equals the current parameter value. */
+  showIf?: Record<string, ParamValue>;
+}
+
+export interface MarketAssumption {
+  /** Expected annual real (inflation-adjusted) arithmetic return. */
+  expectedReturn: number;
+  /** Annualized standard deviation of real returns. */
+  volatility: number;
+}
+
+export interface MarketConfig {
+  equities?: MarketAssumption;
+  bonds?: MarketAssumption;
+  cash?: MarketAssumption;
+  [assetClass: string]: MarketAssumption | undefined;
+}
+
+export interface TaxBracket {
+  /** Upper bound of real annual income in this bracket. Use null/undefined for no limit. */
+  upTo?: number | null;
+  /** Marginal rate, 0 to 1. */
+  rate: number;
+}
+
+export interface TaxConfig {
+  /** Flat rate overrides brackets when defined. */
+  flatRate?: number;
+  /** Progressive brackets in real reporting-currency annual income. */
+  brackets?: TaxBracket[];
+}
+
+export interface FireExpenseTargets {
+  /** Annual real expenses for Lean FIRE. Defaults to 70% of standard. */
+  lean?: number;
+  /** Annual real expenses for Full FIRE. Defaults to initial bucket total. */
+  standard?: number;
+  /** Annual real expenses for Fat FIRE. Defaults to 150% of standard. */
+  fat?: number;
+}
+
+export interface AccountConfig {
+  id: string;
+  /** Initial balance in account currency, real (today's) terms. */
+  balance: number;
+  taxTreatment?: TaxTreatment;
+  /** Earliest age at which withdrawals are allowed when enforceAccessibleAge is true. */
+  accessibleAge?: number;
+  /** Currency of the initial balance. Converted to reporting currency at initial fx. */
+  currency?: string;
+  /** Optional account-level target allocation. Defaults to config.allocation. */
+  allocation?: AllocationWeights;
+  /** Cash-equivalent accounts earn the cash asset class and ignore global allocation changes. */
+  cashEquivalent?: boolean;
+}
+
+export interface AssetConfig {
+  id: string;
+  /** Value in the asset currency, real (today's) terms. */
+  value: number;
+  /** Annual real appreciation rate. */
+  appreciation?: number;
+  liquid?: boolean;
+  currency?: string;
+  /** Cost basis in the asset currency. Defaults to value. */
+  costBasis?: number;
+}
+
+export interface DebtConfig {
+  id: string;
+  /** Principal in debt currency. */
+  principal: number;
+  /** Annual interest rate. Nominal when nominal is true, otherwise real. */
+  annualRate: number;
+  remainingYears: number;
+  currency?: string;
+  paymentType?: PaymentType;
+  /** Optional extra/minimum payment per period in debt currency, in the same real/nominal basis. */
+  minimumPayment?: number;
+  /** When true, annualRate and payments are nominal (for example, a fixed-rate mortgage). */
+  nominal?: boolean;
+  /** Short-term debts are subtracted from liquid net worth. */
+  shortTerm?: boolean;
+}
+
+export interface IncomeConfig {
+  id: string;
+  /** Annual amount in source currency, real (today's) terms when inflationIndexed is true. */
+  amount: number;
+  taxable?: boolean;
+  currency?: string;
+  inflationIndexed?: boolean;
+  /** Active income (salary) vs passive income (rental, pension). Defaults to true. */
+  active?: boolean;
+}
+
+export interface ExpenseConfig {
+  id: string;
+  /** Annual amount in bucket currency, real (today's) terms when inflationIndexed is true. */
+  amount: number;
+  discretionary?: boolean;
+  currency?: string;
+  inflationIndexed?: boolean;
+}
+
+export interface FireConfig {
+  startAge: number;
+  endAge: number;
+  startYear?: number;
+  stepSize?: TimeStep;
+  currency?: string;
+  inflationRate?: number;
+  swr?: number;
+  retirementAge?: number;
+  baristaIncome?: number;
+  fireExpenses?: FireExpenseTargets;
+  initialPhase?: string;
+  allocation?: AllocationWeights;
+  market?: MarketConfig;
+  tax?: TaxConfig;
+  /** Rates as units of each currency per 1 unit of reporting currency. */
+  fx?: Record<string, number>;
+  accounts: AccountConfig[];
+  assets?: AssetConfig[];
+  debts?: DebtConfig[];
+  incomes?: IncomeConfig[];
+  expenseBuckets?: ExpenseConfig[];
+  /** Account order used when automatic cash-flow settlement needs cash. */
+  withdrawalOrder?: string[];
+  /** Account that receives income and pays expenses. Defaults to "cash" when present. */
+  cashAccount?: string;
+  /** Base seed for Monte Carlo runs. Defaults to 42. */
+  seed?: number;
+  /** Interactive controls rendered in the UI and read with sim.param(). */
+  params?: ParamDefinition[];
+}
+
+export interface RunMeta {
+  runIndex: number;
+  totalRuns: number;
+  seed: number;
+  isMonteCarlo: boolean;
+}
+
+export interface AccountMeta {
+  taxTreatment: TaxTreatment;
+  accessibleAge: number;
+  currency: string;
+}
+
+export interface AssetMeta {
+  liquid: boolean;
+  currency: string;
+  appreciation: number;
+  costBasis: number;
+}
+
+export interface FireProgressOptions {
+  swr?: number;
+  leanExpenses?: number;
+  fatExpenses?: number;
+  yearsToRetire?: number;
+  retirementAge?: number;
+  realReturn?: number;
+  partTimeIncome?: number;
+}
+
+export interface ContributeOptions {
+  nominal?: boolean;
+  currency?: string;
+}
+
+export interface WithdrawOptions {
+  nominal?: boolean;
+  enforceAccessibleAge?: boolean;
+}
+
+export interface WithdrawOrderedOptions {
+  /** Uniform tax withholding rate. TFSA-style tax_free accounts remain untaxed. */
+  grossUpTaxRate?: number;
+  enforceAccessibleAge?: boolean;
+}
+
+export interface WithdrawOrderedAccountResult {
+  gross: number;
+  tax: number;
+  net: number;
+}
+
+export interface WithdrawOrderedResult {
+  /** Gross amount removed from accounts (includes withheld tax). */
+  withdrawn: number;
+  /** Net spending need that could not be funded. */
+  remaining: number;
+  taxPaid: number;
+  byAccount: Record<string, WithdrawOrderedAccountResult>;
+}
+
+export interface TransferOptions {
+  fxSpreadPct?: number;
+}
+
+export interface AddAssetOptions {
+  liquid?: boolean;
+  currency?: string;
+  costBasis?: number;
+}
+
+export interface SellAssetOptions {
+  capitalGainsTaxRate?: number;
+  depositTo?: string;
+}
+
+export interface SellAssetResult {
+  grossProceeds: number;
+  fees: number;
+  taxPaid: number;
+  netProceeds: number;
+}
+
+export interface AddDebtOptions {
+  currency?: string;
+  paymentType?: PaymentType;
+  minimumPayment?: number;
+  nominal?: boolean;
+  shortTerm?: boolean;
+}
+
+export interface PayDebtResult {
+  principalPaid: number;
+  interestPaid: number;
+  remainingBalance: number;
+}
+
+export interface SetIncomeOptions {
+  taxable?: boolean;
+  currency?: string;
+  inflationIndexed?: boolean;
+  active?: boolean;
+}
+
+export interface SetExpenseOptions {
+  discretionary?: boolean;
+  currency?: string;
+  inflationIndexed?: boolean;
+}
+
+export interface MarkMilestoneOptions {
+  phase?: string;
+  color?: string;
+}
+
+export interface LogOptions {
+  level?: 'info' | 'warn';
+  onlyOnRun?: number;
+}
+
+/** Read-only API passed to lifecycle hooks. All methods read from a cloned step snapshot. */
+export interface FireSim {
+  readonly year: number;
+  readonly month: number;
+  readonly age: number;
+  readonly stepIndex: number;
+
+  /** Current UI control value, or the definition's default when unset. */
+  param(id: string): ParamValue;
+  /** Read-only copy of all current parameter values keyed by id. */
+  allParams(): ParamValues;
+
+  runMeta(): RunMeta;
+  phase(): string;
+  inflationFactor(): number;
+  fxRate(fromCurrency: string, toCurrency: string): number;
+
+  balance(accountName: string): number;
+  allBalances(): Record<string, number>;
+  accountMeta(accountName: string): AccountMeta;
+  assetValue(assetId: string): number;
+  assetMeta(assetId: string): AssetMeta;
+  debtBalance(debtId: string): number;
+  totalDebt(): number;
+  liquidNetWorth(): number;
+  netWorth(): number;
+
+  income(sourceId?: string): number;
+  expense(bucketId?: string): number;
+  annualSurplusOrDeficit(): number;
+  effectiveTaxRate(grossAmount?: number): number;
+  safeWithdrawalAmount(swr?: number): number;
+
+  fireNumber(annualExpenses: number, swr?: number): number;
+  coastFireNumber(annualExpenses: number, yearsToRetire: number, realReturn?: number, swr?: number): number;
+  baristaFireGap(annualExpenses: number, partTimeIncome: number, swr?: number): number;
+  fireProgress(mode: FireMode, annualExpenses: number, options?: FireProgressOptions): number;
+  yearsUntil(targetBalance: number, realReturn?: number, annualContribution?: number): number;
+
+  marketReturn(assetClass?: string): number;
+  drawdown(assetClass?: string): number;
+  rollingReturn(years: number, assetClass?: string): number;
+  hasReachedMilestone(label: string): boolean;
+}
+
+/** Mutating API passed to lifecycle hooks. */
+export interface FireActions {
+  contribute(account: string, amount: number, options?: ContributeOptions): void;
+  withdraw(account: string, amount: number, options?: WithdrawOptions): number;
+  withdrawOrdered(
+    accountOrder: string[],
+    amount: number,
+    options?: WithdrawOrderedOptions,
+  ): WithdrawOrderedResult;
+  transfer(
+    fromAccount: string,
+    toAccount: string,
+    amount: number,
+    options?: TransferOptions,
+  ): void;
+  rebalance(targetWeights: AllocationWeights): void;
+
+  addAsset(
+    assetId: string,
+    value: number,
+    annualAppreciation: number,
+    options?: AddAssetOptions,
+  ): void;
+  updateAssetValue(assetId: string, newValue: number): void;
+  sellAsset(assetId: string, feePct?: number, options?: SellAssetOptions): SellAssetResult;
+
+  addDebt(
+    debtId: string,
+    principal: number,
+    annualRate: number,
+    remainingYears: number,
+    options?: AddDebtOptions,
+  ): void;
+  payDebt(debtId: string, amount: number, fromAccount?: string): PayDebtResult;
+  refinanceDebt(debtId: string, newAnnualRate: number, newRemainingYears: number): void;
+  forgiveDebt(debtId: string, amount: number): void;
+
+  setIncome(sourceId: string, amount: number, options?: SetIncomeOptions): void;
+  removeIncome(sourceId: string): void;
+  setExpenseBucket(bucketId: string, amount: number, options?: SetExpenseOptions): void;
+  removeExpenseBucket(bucketId: string): void;
+  adjustAnnualExpense(delta: number, bucketId?: string): void;
+
+  setPhase(phaseName: string): void;
+  setTaxRate(rate: number): void;
+  setTaxBrackets(bracketsArray: TaxBracket[]): void;
+  setFxRate(fromCurrency: string, toCurrency: string, newRate: number): void;
+  setAllocation(weights: AllocationWeights): void;
+
+  markMilestone(label: string, options?: MarkMilestoneOptions): void;
+  log(message: string, options?: LogOptions): void;
+}
+
+export type FireHook = (sim: FireSim, actions: FireActions) => void;
+
+export interface FireScript {
+  config: FireConfig;
+  onInit?: FireHook;
+  onYearStart?: FireHook;
+  onMonthStart?: FireHook;
+  onYearEnd?: FireHook;
+  onMonthEnd?: FireHook;
+}
+
+export interface TimelineEvent {
+  type: 'log' | 'phase';
+  level: 'info' | 'warn';
+  message: string;
+  stepIndex: number;
+  year: number;
+  age: number;
+  phase: string;
+}
+
+export interface Milestone {
+  label: string;
+  stepIndex: number;
+  year: number;
+  age: number;
+  phase: string;
+  color?: string;
+}
+
+export interface SimStep {
+  year: number;
+  month: number;
+  age: number;
+  phase: string;
+  balances: Record<string, number>;
+  assets: Record<string, number>;
+  debts: Record<string, number>;
+  liquidNetWorth: number;
+  totalAssets: number;
+  totalDebt: number;
+  totalNetWorth: number;
+  incomeBySource: Record<string, number>;
+  activeIncome: number;
+  passiveIncome: number;
+  expensesByBucket: Record<string, number>;
+  taxesPaid: number;
+  debtPayments: number;
+  portfolioWithdrawals: number;
+  marketReturn: Record<string, number>;
+  drawdown: Record<string, number>;
+  fxRates: Record<string, number>;
+  events: TimelineEvent[];
+  milestones: Milestone[];
+}
+
+export interface FireAges {
+  lean: number | null;
+  full: number | null;
+  fat: number | null;
+  coast: number | null;
+  barista: number | null;
+  flamingo: number | null;
+}
+
+export interface SimulationSummary {
+  fireAges: FireAges;
+  peakLiquidNetWorth: number;
+  peakLiquidAge: number | null;
+  lowestLiquidNetWorth: number;
+  lowestLiquidAge: number | null;
+  debtFreeAge: number | null;
+  endingLiquidNetWorth: number;
+  endingNetWorth: number;
+  endingTotalDebt: number;
+  successRate: number;
+  successfulRuns: number;
+  totalRuns: number;
+}
+
+export interface MonteCarloBandPoint {
+  year: number;
+  age: number;
+  p10: number;
+  p25: number;
+  p50: number;
+  p75: number;
+  p90: number;
+}
+
+export interface MonteCarloSummary {
+  runs: number;
+  seed: number;
+  bands: MonteCarloBandPoint[];
+  successRate: number;
+  endingNetWorthP10: number;
+  endingNetWorthP50: number;
+  endingNetWorthP90: number;
+}
+
+export interface SimulationResult {
+  steps: SimStep[];
+  summary: SimulationSummary;
+  monteCarlo?: MonteCarloSummary;
+  /** Normalized control definitions from config.params. */
+  paramDefinitions: ParamDefinition[];
+  /** Effective parameter values used for every run (defaults merged with overrides). */
+  paramValues: ParamValues;
+  /** Reporting currency used by all real monetary values. */
+  currency: string;
+}
+
+export interface SimulationRunOptions {
+  runs: number;
+  seed?: number;
+  params?: ParamValues;
+}
+
+export interface ScriptErrorInfo {
+  name: string;
+  message: string;
+  line?: number;
+  column?: number;
+  hook?: string;
+  stepIndex?: number;
+  stack?: string;
+}
+
+export interface WorkerRunRequest {
+  type: 'run';
+  requestId: number;
+  code: string;
+  runs: number;
+  seed?: number;
+  params?: ParamValues;
+}
+
+export type WorkerRunResponse =
+  | { type: 'result'; requestId: number; result: SimulationResult; elapsedMs: number }
+  | { type: 'error'; requestId: number; error: ScriptErrorInfo };
