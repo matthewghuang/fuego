@@ -26,6 +26,12 @@
   --c6: #2dd4bf;
   --c7: #fb7185;
   --c8: #a3e635;
+  --exp-1: #fb923c;
+  --exp-2: #f472b6;
+  --exp-3: #e879f9;
+  --exp-4: #eab308;
+  --exp-5: #fb7185;
+  --exp-6: #94a3b8;
   --phase-accumulating: #4c8dff;
   --phase-coast: #2dd4bf;
   --phase-barista: #f6b94a;
@@ -64,6 +70,12 @@ html[data-theme='light'] {
   --c6: #0d9488;
   --c7: #e11d48;
   --c8: #4d7c0f;
+  --exp-1: #ea580c;
+  --exp-2: #db2777;
+  --exp-3: #a16207;
+  --exp-4: #64748b;
+  --exp-5: #be185d;
+  --exp-6: #9a3412;
   --phase-accumulating: #3b82f6;
   --phase-coast: #0d9488;
   --phase-barista: #d97706;
@@ -1187,6 +1199,59 @@ body.is-resizing .splitter-grip {
   height: 3px;
   border-radius: 999px;
   background: var(--c4);
+}
+
+.cf-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 2px 0 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--muted);
+}
+
+.cf-legend-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+}
+
+.cf-legend-label {
+  font-size: 9.5px;
+  font-weight: 750;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  min-width: 72px;
+}
+
+.cf-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.cf-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+
+.cf-swatch-line {
+  display: inline-block;
+  width: 15px;
+  height: 0;
+  border-top: 2px dashed var(--fg);
+  flex-shrink: 0;
 }
 
 .fan-stat {

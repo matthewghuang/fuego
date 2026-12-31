@@ -1,9 +1,8 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Bar,
   CartesianGrid,
   ComposedChart,
-  Legend,
   Line,
   ReferenceLine,
   ResponsiveContainer,
@@ -13,7 +12,7 @@ import {
 } from 'recharts';
 import type { SimStep } from '../engine/types';
 import { buildCashFlowSeries, type CashFlowPoint } from '../lib/chartData';
-import { CHART_COLORS, SERIES_COLORS } from '../lib/chartTheme';
+import { CHART_COLORS, expenseBucketColor } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency } from '../lib/format';
 
 interface CashFlowChartProps {
@@ -21,9 +20,12 @@ interface CashFlowChartProps {
   currency: string;
 }
 
+type CashFlowMode = 'buckets' | 'summary';
+
 interface CashFlowDatum extends CashFlowPoint {
   taxesOut: number;
   debtServiceOut: number;
+  totalExpensesOut: number;
   [key: string]: number | CashFlowPoint['expensesByBucket'] | string | undefined;
 }
 
@@ -32,58 +34,94 @@ interface CashFlowTooltipProps {
   payload?: Array<{ payload: CashFlowDatum }>;
   currency: string;
   buckets: string[];
+  mode: CashFlowMode;
 }
 
-function CashFlowTooltip({ active, payload, currency, buckets }: CashFlowTooltipProps) {
+function formatBucketLabel(bucket: string): string {
+  const spaced = bucket.replace(/[_-]+/g, ' ').trim();
+  if (!spaced) return bucket;
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function hasNonZero(points: CashFlowPoint[], selector: (point: CashFlowPoint) => number): boolean {
+  return points.some((point) => Math.abs(selector(point)) > 0.01);
+}
+
+function CashFlowTooltip({ active, payload, currency, buckets, mode }: CashFlowTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
+
+  const inflowRows = [
+    { label: 'Active income', value: point.activeIncome, color: CHART_COLORS.activeIncome },
+    {
+      label: 'Passive / rental',
+      value: point.passiveIncome,
+      color: CHART_COLORS.passiveIncome,
+    },
+    {
+      label: 'Portfolio withdrawals',
+      value: point.portfolioWithdrawals,
+      color: CHART_COLORS.withdrawals,
+    },
+  ].filter((row) => row.value > 0.01);
+
+  const outflowRows = [
+    { label: 'Taxes', value: point.taxes, color: CHART_COLORS.taxes },
+    { label: 'Debt service', value: point.debtService, color: CHART_COLORS.debtService },
+    ...(mode === 'summary'
+      ? [{ label: 'Total expenses', value: point.totalExpenses, color: CHART_COLORS.totalExpenses }]
+      : buckets.map((bucket, index) => ({
+          label: formatBucketLabel(bucket),
+          value: point.expensesByBucket[bucket] ?? 0,
+          color: expenseBucketColor(index),
+        }))),
+  ].filter((row) => row.value > 0.01);
+
   return (
     <div className="chart-tooltip">
       <div className="chart-tooltip-title">
         {point.year} · age {formatAge(point.age)}
       </div>
-      <div className="chart-tooltip-section">Inflows</div>
-      <div className="chart-tooltip-row">
-        <span className="tooltip-key" style={{ background: CHART_COLORS.activeIncome }} />
-        Active income
-        <strong>{formatCurrency(point.activeIncome, currency)}</strong>
+
+      <div className="chart-tooltip-section">
+        Inflows · {formatCurrency(point.totalInflows, currency)}
       </div>
-      <div className="chart-tooltip-row">
-        <span className="tooltip-key" style={{ background: CHART_COLORS.passiveIncome }} />
-        Passive / rental income
-        <strong>{formatCurrency(point.passiveIncome, currency)}</strong>
-      </div>
-      <div className="chart-tooltip-row">
-        <span className="tooltip-key" style={{ background: CHART_COLORS.withdrawals }} />
-        Portfolio withdrawals
-        <strong>{formatCurrency(point.portfolioWithdrawals, currency)}</strong>
-      </div>
-      <div className="chart-tooltip-section">Outflows</div>
-      <div className="chart-tooltip-row">
-        <span className="tooltip-key" style={{ background: CHART_COLORS.taxes }} />
-        Taxes
-        <strong>{formatCurrency(point.taxes, currency)}</strong>
-      </div>
-      <div className="chart-tooltip-row">
-        <span className="tooltip-key" style={{ background: CHART_COLORS.debtService }} />
-        Debt service
-        <strong>{formatCurrency(point.debtService, currency)}</strong>
-      </div>
-      {buckets.map((bucket, index) => (
-        <div className="chart-tooltip-row" key={bucket}>
-          <span
-            className="tooltip-key"
-            style={{ background: SERIES_COLORS[(index + 1) % SERIES_COLORS.length] }}
-          />
-          {bucket}
-          <strong>{formatCurrency(point.expensesByBucket[bucket] ?? 0, currency)}</strong>
+      {inflowRows.length === 0 ? (
+        <div className="chart-tooltip-row">
+          <span>None</span>
+          <strong>{formatCurrency(0, currency)}</strong>
         </div>
-      ))}
+      ) : (
+        inflowRows.map((row) => (
+          <div className="chart-tooltip-row" key={row.label}>
+            <span className="tooltip-key" style={{ background: row.color }} />
+            {row.label}
+            <strong>{formatCurrency(row.value, currency)}</strong>
+          </div>
+        ))
+      )}
+
+      <div className="chart-tooltip-section">
+        Outflows · {formatCurrency(point.totalOutflows, currency)}
+      </div>
+      {outflowRows.length === 0 ? (
+        <div className="chart-tooltip-row">
+          <span>None</span>
+          <strong>{formatCurrency(0, currency)}</strong>
+        </div>
+      ) : (
+        outflowRows.map((row) => (
+          <div className="chart-tooltip-row" key={row.label}>
+            <span className="tooltip-key" style={{ background: row.color }} />
+            {row.label}
+            <strong>{formatCurrency(row.value, currency)}</strong>
+          </div>
+        ))
+      )}
+
       <div className="chart-tooltip-total">
         <span>Net cash flow</span>
-        <strong
-          className={point.netCashFlow >= 0 ? 'tone-positive' : 'tone-negative'}
-        >
+        <strong className={point.netCashFlow >= 0 ? 'tone-positive' : 'tone-negative'}>
           {formatCurrency(point.netCashFlow, currency)}
         </strong>
       </div>
@@ -91,17 +129,30 @@ function CashFlowTooltip({ active, payload, currency, buckets }: CashFlowTooltip
   );
 }
 
-const EXPENSE_COLORS = [
-  'var(--c2)',
-  'var(--c6)',
-  'var(--c7)',
-  'var(--c8)',
-  'var(--c4)',
-  'var(--c1)',
-];
-
 export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
+  const [mode, setMode] = useState<CashFlowMode>('buckets');
   const series = useMemo(() => buildCashFlowSeries(steps), [steps]);
+
+  const activeBuckets = useMemo(
+    () =>
+      series.buckets.filter((bucket) =>
+        hasNonZero(series.points, (point) => point.expensesByBucket[bucket] ?? 0),
+      ),
+    [series],
+  );
+
+  const presence = useMemo(
+    () => ({
+      activeIncome: hasNonZero(series.points, (point) => point.activeIncome),
+      passiveIncome: hasNonZero(series.points, (point) => point.passiveIncome),
+      portfolioWithdrawals: hasNonZero(series.points, (point) => point.portfolioWithdrawals),
+      taxes: hasNonZero(series.points, (point) => point.taxes),
+      debtService: hasNonZero(series.points, (point) => point.debtService),
+      totalExpenses: hasNonZero(series.points, (point) => point.totalExpenses),
+    }),
+    [series.points],
+  );
+
   const chartData = useMemo<CashFlowDatum[]>(
     () =>
       series.points.map((point) => {
@@ -109,16 +160,39 @@ export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
           ...point,
           taxesOut: -point.taxes,
           debtServiceOut: -point.debtService,
+          totalExpensesOut: -point.totalExpenses,
         };
-        for (const bucket of series.buckets) {
+        for (const bucket of activeBuckets) {
           datum[`expense__${bucket}`] = -(point.expensesByBucket[bucket] ?? 0);
         }
         return datum;
       }),
-    [series],
+    [series.points, activeBuckets],
   );
 
   if (chartData.length === 0) return null;
+
+  const inflowLegend = [
+    presence.activeIncome && { label: 'Active income', color: CHART_COLORS.activeIncome },
+    presence.passiveIncome && { label: 'Passive / rental', color: CHART_COLORS.passiveIncome },
+    presence.portfolioWithdrawals && {
+      label: 'Portfolio withdrawals',
+      color: CHART_COLORS.withdrawals,
+    },
+  ].filter(Boolean) as Array<{ label: string; color: string }>;
+
+  const outflowLegend = [
+    presence.taxes && { label: 'Taxes', color: CHART_COLORS.taxes },
+    presence.debtService && { label: 'Debt service', color: CHART_COLORS.debtService },
+    ...(mode === 'summary'
+      ? presence.totalExpenses
+        ? [{ label: 'Expenses', color: CHART_COLORS.totalExpenses }]
+        : []
+      : activeBuckets.map((bucket, index) => ({
+          label: formatBucketLabel(bucket),
+          color: expenseBucketColor(index),
+        }))),
+  ].filter(Boolean) as Array<{ label: string; color: string }>;
 
   return (
     <section className="chart-card" aria-label="Cash flow breakdown chart">
@@ -126,23 +200,71 @@ export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
         <div>
           <h2 className="chart-title">Cash flow breakdown</h2>
           <p className="chart-subtitle">
-            Inflows stack above zero; taxes, debt service, and expense buckets stack below zero.
-            Real {currency}, aggregated by calendar year.
+            Annual inflows above zero and outflows below zero, aligned by year. Real {currency}.
           </p>
         </div>
+        {activeBuckets.length > 1 && (
+          <div className="filter-group" role="group" aria-label="Expense breakdown mode">
+            <button
+              type="button"
+              className={`filter-button ${mode === 'buckets' ? 'filter-active' : ''}`}
+              onClick={() => setMode('buckets')}
+            >
+              By bucket
+            </button>
+            <button
+              type="button"
+              className={`filter-button ${mode === 'summary' ? 'filter-active' : ''}`}
+              onClick={() => setMode('summary')}
+            >
+              Summary
+            </button>
+          </div>
+        )}
+      </div>
+
+      <div className="cf-legend" aria-label="Cash flow legend">
+        <div className="cf-legend-group">
+          <span className="cf-legend-label">Inflows (+)</span>
+          {inflowLegend.map((item) => (
+            <span className="cf-legend-item" key={item.label}>
+              <span className="cf-swatch" style={{ background: item.color }} />
+              {item.label}
+            </span>
+          ))}
+          <span className="cf-legend-item">
+            <span className="cf-swatch-line" aria-hidden="true" />
+            Net cash flow
+          </span>
+        </div>
+        {outflowLegend.length > 0 && (
+          <div className="cf-legend-group">
+            <span className="cf-legend-label">Outflows (−)</span>
+            {outflowLegend.map((item) => (
+              <span className="cf-legend-item" key={item.label}>
+                <span className="cf-swatch" style={{ background: item.color }} />
+                {item.label}
+              </span>
+            ))}
+          </div>
+        )}
       </div>
 
       <div className="chart-body">
-        <ResponsiveContainer width="100%" height={340}>
-          <ComposedChart data={chartData} margin={{ top: 10, right: 14, left: 4, bottom: 0 }}>
+        <ResponsiveContainer width="100%" height={305}>
+          <ComposedChart
+            data={chartData}
+            stackOffset="sign"
+            barCategoryGap="16%"
+            margin={{ top: 10, right: 14, left: 4, bottom: 2 }}
+          >
             <CartesianGrid stroke={CHART_COLORS.grid} strokeOpacity={0.55} vertical={false} />
-            <ReferenceLine y={0} stroke="var(--border)" strokeWidth={1.2} />
             <XAxis
               dataKey="year"
               tick={{ fill: 'var(--muted)', fontSize: 11 }}
               tickLine={false}
               axisLine={{ stroke: 'var(--border)' }}
-              minTickGap={22}
+              minTickGap={24}
             />
             <YAxis
               tickFormatter={(value: number) => formatCompactMoney(value, currency)}
@@ -152,78 +274,123 @@ export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
               width={68}
             />
             <Tooltip
-              content={<CashFlowTooltip currency={currency} buckets={series.buckets} />}
-              cursor={{ fill: 'var(--surface-3)', fillOpacity: 0.45 }}
-            />
-            <Legend
-              verticalAlign="bottom"
-              height={42}
-              iconType="circle"
-              iconSize={8}
-              wrapperStyle={{ fontSize: 11, color: 'var(--muted)', lineHeight: '18px' }}
-            />
-
-            <Bar
-              stackId="in"
-              dataKey="activeIncome"
-              name="Active income"
-              fill={CHART_COLORS.activeIncome}
-              isAnimationActive={false}
-            />
-            <Bar
-              stackId="in"
-              dataKey="passiveIncome"
-              name="Passive / rental income"
-              fill={CHART_COLORS.passiveIncome}
-              isAnimationActive={false}
-            />
-            <Bar
-              stackId="in"
-              dataKey="portfolioWithdrawals"
-              name="Portfolio withdrawals"
-              fill={CHART_COLORS.withdrawals}
-              isAnimationActive={false}
+              content={
+                <CashFlowTooltip
+                  currency={currency}
+                  buckets={activeBuckets}
+                  mode={mode}
+                />
+              }
+              cursor={{ fill: 'var(--fg)', fillOpacity: 0.06 }}
             />
 
-            <Bar
-              stackId="out"
-              dataKey="taxesOut"
-              name="Taxes"
-              fill={CHART_COLORS.taxes}
-              fillOpacity={0.9}
-              isAnimationActive={false}
-            />
-            <Bar
-              stackId="out"
-              dataKey="debtServiceOut"
-              name="Debt service"
-              fill={CHART_COLORS.debtService}
-              fillOpacity={0.9}
-              isAnimationActive={false}
-            />
-            {series.buckets.map((bucket, index) => (
+            {presence.activeIncome && (
               <Bar
-                key={bucket}
-                stackId="out"
-                dataKey={`expense__${bucket}`}
-                name={`Expense: ${bucket}`}
-                fill={EXPENSE_COLORS[index % EXPENSE_COLORS.length]}
-                fillOpacity={0.82}
+                stackId="cf"
+                dataKey="activeIncome"
+                name="Active income"
+                fill={CHART_COLORS.activeIncome}
+                maxBarSize={18}
                 isAnimationActive={false}
               />
-            ))}
+            )}
+            {presence.passiveIncome && (
+              <Bar
+                stackId="cf"
+                dataKey="passiveIncome"
+                name="Passive / rental"
+                fill={CHART_COLORS.passiveIncome}
+                maxBarSize={18}
+                isAnimationActive={false}
+              />
+            )}
+            {presence.portfolioWithdrawals && (
+              <Bar
+                stackId="cf"
+                dataKey="portfolioWithdrawals"
+                name="Portfolio withdrawals"
+                fill={CHART_COLORS.withdrawals}
+                maxBarSize={18}
+                isAnimationActive={false}
+              />
+            )}
+
+            {presence.taxes && (
+              <Bar
+                stackId="cf"
+                dataKey="taxesOut"
+                name="Taxes"
+                fill={CHART_COLORS.taxes}
+                fillOpacity={0.88}
+                maxBarSize={18}
+                isAnimationActive={false}
+              />
+            )}
+            {presence.debtService && (
+              <Bar
+                stackId="cf"
+                dataKey="debtServiceOut"
+                name="Debt service"
+                fill={CHART_COLORS.debtService}
+                fillOpacity={0.9}
+                maxBarSize={18}
+                isAnimationActive={false}
+              />
+            )}
+            {mode === 'summary'
+              ? presence.totalExpenses && (
+                  <Bar
+                    stackId="cf"
+                    dataKey="totalExpensesOut"
+                    name="Expenses"
+                    fill={CHART_COLORS.totalExpenses}
+                    fillOpacity={0.86}
+                    maxBarSize={18}
+                    isAnimationActive={false}
+                  />
+                )
+              : activeBuckets.map((bucket, index) => (
+                  <Bar
+                    key={bucket}
+                    stackId="cf"
+                    dataKey={`expense__${bucket}`}
+                    name={formatBucketLabel(bucket)}
+                    fill={expenseBucketColor(index)}
+                    fillOpacity={0.86}
+                    maxBarSize={18}
+                    isAnimationActive={false}
+                  />
+                ))}
+
+            <ReferenceLine y={0} stroke="var(--fg)" strokeOpacity={0.35} strokeWidth={1.4} />
+            <Line
+              type="monotone"
+              dataKey="netCashFlow"
+              name="Net cash flow"
+              stroke="var(--surface-2)"
+              strokeWidth={4.2}
+              dot={false}
+              activeDot={false}
+              legendType="none"
+              tooltipType="none"
+              isAnimationActive={false}
+            />
             <Line
               type="monotone"
               dataKey="netCashFlow"
               name="Net cash flow"
               stroke={CHART_COLORS.net}
-              strokeWidth={1.8}
-              strokeDasharray="4 4"
+              strokeWidth={2}
+              strokeDasharray="4 3"
               dot={false}
               isAnimationActive={false}
             />
           </ComposedChart>
         </ResponsiveContainer>
+      </div>
+      <div className="chart-footnote">
+        Real {currency} · {chartData.length} years · cool bars above $0 are inflows, warm bars below
+        $0 are outflows, dashed line is net cash flow
       </div>
     </section>
   );

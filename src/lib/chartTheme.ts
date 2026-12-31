@@ -27,6 +27,20 @@ export const SERIES_COLORS = [
   'var(--c8)',
 ];
 
+/** Warm/neutral outflow palette that stays distinct from cool inflow hues (blue/violet/teal). */
+export const EXPENSE_BUCKET_COLORS = [
+  'var(--exp-1)',
+  'var(--exp-2)',
+  'var(--exp-3)',
+  'var(--exp-4)',
+  'var(--exp-5)',
+  'var(--exp-6)',
+];
+
+export function expenseBucketColor(index: number): string {
+  return EXPENSE_BUCKET_COLORS[index % EXPENSE_BUCKET_COLORS.length];
+}
+
 export const CHART_COLORS = {
   liquid: 'var(--c1)',
   total: 'var(--c2)',
@@ -36,6 +50,7 @@ export const CHART_COLORS = {
   withdrawals: 'var(--c6)',
   taxes: 'var(--c3)',
   debtService: 'var(--c5)',
+  totalExpenses: 'var(--exp-1)',
   net: 'var(--fg)',
   grid: 'var(--border)',
   muted: 'var(--muted)',
