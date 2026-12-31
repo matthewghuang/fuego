@@ -11,8 +11,13 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { SimStep } from '../engine/types';
-import { buildPhaseBands, collectMilestonePins, evenTicks } from '../lib/chartData';
+import type { Milestone, SimStep } from '../engine/types';
+import {
+  buildPhaseBands,
+  collectMilestonePins,
+  evenTicks,
+  type MilestonePin,
+} from '../lib/chartData';
 import { CHART_COLORS, PHASE_LEGEND, phaseColor } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency } from '../lib/format';
 
@@ -29,12 +34,106 @@ interface NetWorthPoint {
   liquidNetWorth: number;
   totalNetWorth: number;
   totalDebt: number;
+  milestones: Milestone[];
 }
 
 interface NetWorthTooltipProps {
   active?: boolean;
   payload?: Array<{ payload: NetWorthPoint }>;
   currency: string;
+}
+
+interface PositionedMilestonePin extends MilestonePin {
+  side: 'left' | 'right';
+  topOffset: number;
+}
+
+interface MilestonePinLabelProps {
+  viewBox?: { x?: number; y?: number; width?: number; height?: number };
+  label: string;
+  color: string;
+  side: 'left' | 'right';
+  topOffset: number;
+}
+
+const PIN_LABEL_FONT_SIZE = 10;
+const PIN_CHAR_PX = 5.6;
+
+/**
+ * Assigns left/right side placement and vertical stagger so milestone labels
+ * stay inside the plot area and avoid colliding with adjacent pins.
+ */
+function layoutMilestonePins(pins: MilestonePin[], maxIndex: number): PositionedMilestonePin[] {
+  const closeGap = Math.max(2, Math.round(maxIndex * 0.045));
+  const positioned: PositionedMilestonePin[] = pins.map((pin) => ({
+    ...pin,
+    side: maxIndex > 0 && pin.index >= maxIndex * 0.9 ? 'left' : 'right',
+    topOffset: 0,
+  }));
+
+  for (let i = 1; i < positioned.length; i++) {
+    const current = positioned[i];
+    const prev = positioned[i - 1];
+    if (current.index - prev.index > closeGap) continue;
+
+    // If the previous pin sits to the right of its line and has room on its left,
+    // flip it left so the pair opens outward instead of colliding.
+    const prevPrev = i >= 2 ? positioned[i - 2] : undefined;
+    const prevHasLeftRoom =
+      prev.index > maxIndex * 0.06 &&
+      (!prevPrev || prev.index - prevPrev.index > closeGap || prevPrev.side === 'left');
+
+    if (prev.side === 'right' && prevHasLeftRoom) {
+      prev.side = 'left';
+      if (current.index < maxIndex * 0.9) current.side = 'right';
+    } else if (prev.side === current.side) {
+      // Dense 3+ pin cluster or same-edge pins: stagger downward inside the plot.
+      current.topOffset = (prev.topOffset + 96) % 192;
+    }
+  }
+
+  return positioned;
+}
+
+function MilestonePinLabel({ viewBox, label, color, side, topOffset }: MilestonePinLabelProps) {
+  const x = viewBox?.x;
+  const y = viewBox?.y;
+  const height = viewBox?.height ?? 0;
+  if (typeof x !== 'number' || typeof y !== 'number' || height <= 24) return null;
+
+  const padTop = 8 + topOffset;
+  const availableHeight = Math.max(36, height - padTop - 10);
+  const maxChars = Math.max(6, Math.floor(availableHeight / PIN_CHAR_PX));
+  const displayLabel =
+    label.length > maxChars ? `${label.slice(0, maxChars - 1).trimEnd()}…` : label;
+
+  const lx = side === 'left' ? x - 9 : x + 9;
+  const ly = y + padTop;
+
+  return (
+    <g>
+      <title>{label}</title>
+      <circle cx={x} cy={y} r={2.6} fill={color} stroke="var(--surface-2)" strokeWidth={1.2} />
+      <text
+        x={lx}
+        y={ly}
+        transform={`rotate(-90, ${lx}, ${ly})`}
+        textAnchor="end"
+        dominantBaseline="central"
+        fill={color}
+        fontSize={PIN_LABEL_FONT_SIZE}
+        fontWeight={600}
+        style={{
+          paintOrder: 'stroke',
+          stroke: 'var(--surface-2)',
+          strokeWidth: 3,
+          strokeLinejoin: 'round',
+        }}
+      >
+        {displayLabel}
+      </text>
+    </g>
+  );
 }
 
 function NetWorthTooltip({ active, payload, currency }: NetWorthTooltipProps) {
@@ -61,6 +160,19 @@ function NetWorthTooltip({ active, payload, currency }: NetWorthTooltipProps) {
         Total debt
         <strong>{formatCurrency(point.totalDebt, currency)}</strong>
       </div>
+      {point.milestones.length > 0 && (
+        <div className="chart-tooltip-total">
+          {point.milestones.map((milestone) => (
+            <div className="chart-tooltip-row" key={milestone.label}>
+              <span
+                className="tooltip-key"
+                style={{ background: milestone.color ?? CHART_COLORS.accent }}
+              />
+              <span>{milestone.label}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -76,11 +188,16 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
         liquidNetWorth: step.liquidNetWorth,
         totalNetWorth: step.totalNetWorth,
         totalDebt: step.totalDebt,
+        milestones: step.milestones,
       })),
     [steps],
   );
+  const maxIndex = Math.max(0, data.length - 1);
   const bands = useMemo(() => buildPhaseBands(steps), [steps]);
-  const pins = useMemo(() => collectMilestonePins(steps), [steps]);
+  const pins = useMemo(
+    () => layoutMilestonePins(collectMilestonePins(steps), maxIndex),
+    [steps, maxIndex],
+  );
   const ticks = useMemo(() => evenTicks(data.length, 7), [data.length]);
   const phasesPresent = useMemo(() => {
     const present = new Set(steps.map((step) => step.phase));
@@ -88,7 +205,6 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
       present.has(phase),
     );
   }, [steps]);
-  const maxIndex = Math.max(0, data.length - 1);
 
   if (data.length === 0) return null;
 
@@ -129,23 +245,26 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
                 ifOverflow="hidden"
               />
             ))}
-            {pins.map((pin) => (
-              <ReferenceLine
-                key={`${pin.label}-${pin.index}`}
-                x={pin.index}
-                stroke={pin.color ?? CHART_COLORS.accent}
-                strokeDasharray="3 3"
-                strokeWidth={1.3}
-                label={{
-                  value: pin.label,
-                  angle: -90,
-                  position: 'insideTopLeft',
-                  fill: pin.color ?? CHART_COLORS.accent,
-                  fontSize: 10,
-                  offset: 8,
-                }}
-              />
-            ))}
+            {pins.map((pin) => {
+              const color = pin.color ?? CHART_COLORS.accent;
+              return (
+                <ReferenceLine
+                  key={`${pin.label}-${pin.index}`}
+                  x={pin.index}
+                  stroke={color}
+                  strokeDasharray="3 3"
+                  strokeWidth={1.3}
+                  label={
+                    <MilestonePinLabel
+                      label={pin.label}
+                      color={color}
+                      side={pin.side}
+                      topOffset={pin.topOffset}
+                    />
+                  }
+                />
+              );
+            })}
             <XAxis
               dataKey="index"
               type="number"
