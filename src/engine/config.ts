@@ -606,8 +606,21 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
     initialExpenseTotal += expense.amount * crossRate(fxRates, expense.currency, currency);
   }
 
+  const events = Array.isArray(cfg.events) ? (cfg.events as LifeEventConfig[]) : [];
+  const stages = Array.isArray(cfg.stages) ? (cfg.stages as LifeStageConfig[]) : [];
+
+  let inferredStageSpend = 0;
+  if (stages.length > 0) {
+    const lastStage = stages[stages.length - 1];
+    if (lastStage.expenses && typeof lastStage.expenses === 'object') {
+      for (const amt of Object.values(lastStage.expenses)) {
+        if (typeof amt === 'number' && Number.isFinite(amt)) inferredStageSpend += amt;
+      }
+    }
+  }
+
   const fireExpenses: FireExpenseTargets = {};
-  let standardAnnualExpenses = initialExpenseTotal;
+  let standardAnnualExpenses = inferredStageSpend > 0 ? inferredStageSpend : initialExpenseTotal;
   if (cfg.fireExpenses !== undefined) {
     if (!isRecord(cfg.fireExpenses)) throw new Error('config.fireExpenses must be an object.');
     if (cfg.fireExpenses.lean !== undefined) {
@@ -625,9 +638,6 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
     }
   }
   fireExpenses.standard = standardAnnualExpenses;
-
-  const events = Array.isArray(cfg.events) ? (cfg.events as LifeEventConfig[]) : [];
-  const stages = Array.isArray(cfg.stages) ? (cfg.stages as LifeStageConfig[]) : [];
 
   return {
     startAge,

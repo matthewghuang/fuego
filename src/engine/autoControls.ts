@@ -104,11 +104,49 @@ export function deriveAutoParamDefinitions(cfg: ResolvedConfig): ParamDefinition
       label: 'Bonds expected real return',
       default: cfg.market.bonds.expectedReturn,
       min: 0,
-      max: 0.08,
-      step: 0.005,
       group: 'FIRE Assumptions',
     });
   }
+
+  // 1b. FIRE Expense Targets (Lean / Standard / Fat)
+  const stdExp = cfg.fireExpenses.standard ?? cfg.standardAnnualExpenses;
+  const leanExp = cfg.fireExpenses.lean ?? Math.round(stdExp * 0.7);
+  const fatExp = cfg.fireExpenses.fat ?? Math.round(stdExp * 1.5);
+  defs.push(
+    {
+      id: '__auto.fireExpenses.lean',
+      type: 'currency',
+      label: 'Lean FIRE annual spend',
+      default: leanExp,
+      min: 10000,
+      max: Math.max(120000, Math.round(leanExp * 2.5)),
+      step: 2500,
+      currency,
+      group: 'FIRE Targets',
+    },
+    {
+      id: '__auto.fireExpenses.standard',
+      type: 'currency',
+      label: 'Full FIRE annual spend',
+      default: stdExp,
+      min: 15000,
+      max: Math.max(180000, Math.round(stdExp * 2.5)),
+      step: 2500,
+      currency,
+      group: 'FIRE Targets',
+    },
+    {
+      id: '__auto.fireExpenses.fat',
+      type: 'currency',
+      label: 'Fat FIRE annual spend',
+      default: fatExp,
+      min: 25000,
+      max: Math.max(250000, Math.round(fatExp * 2.5)),
+      step: 5000,
+      currency,
+      group: 'FIRE Targets',
+    },
+  );
 
   // 2. AutoFire settings
   if (cfg.autoFire) {
@@ -410,6 +448,20 @@ export function applyAutoParamOverrides(cfg: ResolvedConfig, values: ParamValues
   }
   if (cfg.market.bonds && typeof values['__auto.market.bondsReturn'] === 'number') {
     cfg.market.bonds = { ...cfg.market.bonds, expectedReturn: values['__auto.market.bondsReturn'] };
+  }
+  if (typeof values['__auto.swr'] === 'number') cfg.swr = values['__auto.swr'];
+  if (typeof values['__auto.inflationRate'] === 'number') cfg.inflationRate = values['__auto.inflationRate'];
+  if (typeof values['__auto.retirementAge'] === 'number') cfg.retirementAge = values['__auto.retirementAge'];
+
+  if (typeof values['__auto.fireExpenses.lean'] === 'number') {
+    cfg.fireExpenses.lean = values['__auto.fireExpenses.lean'];
+  }
+  if (typeof values['__auto.fireExpenses.standard'] === 'number') {
+    cfg.fireExpenses.standard = values['__auto.fireExpenses.standard'];
+    cfg.standardAnnualExpenses = values['__auto.fireExpenses.standard'];
+  }
+  if (typeof values['__auto.fireExpenses.fat'] === 'number') {
+    cfg.fireExpenses.fat = values['__auto.fireExpenses.fat'];
   }
 
   for (const [id, inc] of Object.entries(cfg.incomes)) {
