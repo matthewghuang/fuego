@@ -475,32 +475,43 @@ body.is-resizing .splitter-grip {
   border: 1px solid var(--border);
 }
 
-.segment {
+.segment,
+.segmented-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
   border: none;
   background: transparent;
   color: var(--muted);
+  font-family: inherit;
   font-size: 11.5px;
   font-weight: 650;
-  padding: 4px 8px;
+  padding: 4px 9px;
   border-radius: 7px;
   cursor: pointer;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
   transition:
     background 0.15s ease,
-    color 0.15s ease;
+    color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
-.segment:hover:not(:disabled) {
+.segment:hover:not(:disabled),
+.segmented-btn:hover:not(:disabled) {
   color: var(--fg);
 }
 
-.segment-active {
+.segment-active,
+.segmented-btn.active {
   background: var(--surface);
   color: var(--fg);
   box-shadow: var(--shadow-soft);
 }
 
-.segment:disabled {
+.segment:disabled,
+.segmented-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -1414,7 +1425,8 @@ body.is-resizing .splitter-grip {
   color: var(--fg);
 }
 
-.filter-active {
+.filter-active,
+.filter-button.active {
   background: var(--surface-3);
   color: var(--fg);
 }
@@ -3171,6 +3183,74 @@ body.is-resizing .splitter-grip {
 
 .kpi-value .delta-badge {
   margin-left: 0;
+}
+
+/* Run bar timeout, elapsed pill & code font stepper */
+.timeout-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.timeout-control .timeout-input {
+  width: 52px;
+  height: 29px;
+  padding: 3px 7px;
+  text-align: center;
+}
+
+.elapsed-pill {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.font-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+
+.font-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--surface-3);
+}
+
+.font-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.font-size-label {
+  min-width: 32px;
+  text-align: center;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
 }
 
 @media (max-width: 720px) {
