@@ -301,8 +301,10 @@ interface IncomeKeyframe {
   year?: number;
   age?: number;
   amount: number;
-  /** Real annual growth rate applied after this keyframe. */
+  /** Real annual growth rate applied after this keyframe until the next keyframe. */
   growthAfter?: number;
+  /** When true, linearly interpolates to the next keyframe instead of stepping. */
+  ramp?: boolean;
 }
 
 interface GuardrailOptions {

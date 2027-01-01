@@ -1500,10 +1500,16 @@ export class FireEngine {
         const b = sorted[i + 1];
         const ka = keyVal(a);
         const kb = keyVal(b);
-        if (coord >= ka && coord <= kb) {
-          const span = Math.max(1e-9, kb - ka);
-          const t = (coord - ka) / span;
-          amount = a.amount + (b.amount - a.amount) * t;
+        if (coord >= ka && coord < kb) {
+          if (a.ramp) {
+            const span = Math.max(1e-9, kb - ka);
+            const t = (coord - ka) / span;
+            amount = a.amount + (b.amount - a.amount) * t;
+          } else {
+            const growth = a.growthAfter ?? 0;
+            const elapsed = Math.max(0, coord - ka);
+            amount = a.amount * Math.pow(1 + growth, elapsed);
+          }
           break;
         }
       }
