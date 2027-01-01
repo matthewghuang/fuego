@@ -225,9 +225,9 @@ export function wrapHooks(hooks: FireHooks, compiled: CompiledScenario): FireScr
   const wrap = (name: keyof FireHooks): FireHook | undefined => {
     const hook = hooks[name];
     if (!hook) return undefined;
-    return (sim, actions) => {
+    return (sim, actions, params) => {
       try {
-        hook(sim, actions);
+        hook(sim, actions, params);
       } catch (error) {
         throw toScriptRuntimeError(error, name, sim.stepIndex, compiled.source);
       }

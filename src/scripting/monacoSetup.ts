@@ -149,7 +149,7 @@ function configureJavaScriptDefaults(): void {
 
 function registerSnippets(): void {
   monaco.languages.registerCompletionItemProvider('javascript', {
-    triggerCharacters: [':'],
+    triggerCharacters: [':', '/'],
     provideCompletionItems(model, position) {
       const word = model.getWordUntilPosition(position);
       const lineText = model.getLineContent(position.lineNumber);
@@ -157,13 +157,13 @@ function registerSnippets(): void {
       let startColumn = word.startColumn;
       if (beforeWord.endsWith('fire:')) startColumn -= 5;
       else if (beforeWord.endsWith('fire')) startColumn -= 4;
+      else if (beforeWord.endsWith('/')) startColumn -= 1;
       const range = new monaco.Range(
         position.lineNumber,
         startColumn,
         position.lineNumber,
         position.column,
       );
-
       const suggestions = FIRE_SNIPPETS.map((snippet, index) => ({
         label: snippet.label,
         kind: monaco.languages.CompletionItemKind.Snippet,

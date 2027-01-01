@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import Editor, { type Monaco, type OnMount } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
 import type {
@@ -6,8 +6,11 @@ import type {
   ParamValue,
   ParamValues,
   ScriptErrorInfo,
+  SimStep,
 } from '../engine/types';
 import { formatDuration } from '../lib/format';
+import { buildGhostHintDecorations } from '../lib/inlayHints';
+import { lintFireScript } from '../scripting/linter';
 import { MONACO_THEME_NAMES, type EditorTheme } from '../scripting/monacoSetup';
 import { ApiQuickInsert } from './ApiQuickInsert';
 import {
@@ -59,6 +62,8 @@ interface EditorPaneProps {
   onCodeChange: (code: string) => void;
   error: ScriptErrorInfo | null;
   jumpTarget: EditorJumpTarget | null;
+  inspectedStep?: SimStep | null;
+  currency?: string;
   theme: EditorTheme;
   fontSize: number;
   onFontSizeChange: (fontSize: number) => void;
@@ -98,6 +103,8 @@ export function EditorPane({
   onCodeChange,
   error,
   jumpTarget,
+  inspectedStep = null,
+  currency = 'USD',
   theme,
   fontSize,
   onFontSizeChange,
@@ -114,11 +121,16 @@ export function EditorPane({
   onExportJson,
 }: EditorPaneProps) {
   const [apiOpen, setApiOpen] = useState(false);
+  const [ghostHintsEnabled, setGhostHintsEnabled] = useState(true);
+  const [lintCursorIdx, setLintCursorIdx] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<Monaco | null>(null);
+  const ghostDecorationsRef = useRef<editor.IEditorDecorationsCollection | null>(null);
   const runRef = useRef(onRun);
   runRef.current = onRun;
+
+  const lintIssues = useMemo(() => lintFireScript(code), [code]);
 
   const modifiedParamCount = paramDefinitions.filter(
     (def) => paramValues[def.id] !== def.default,
@@ -133,6 +145,7 @@ export function EditorPane({
   const handleMount: OnMount = (instance, monaco) => {
     editorRef.current = instance;
     monacoRef.current = monaco;
+    ghostDecorationsRef.current = instance.createDecorationsCollection([]);
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       runRef.current();
     });
@@ -165,6 +178,62 @@ export function EditorPane({
       monaco.editor.setModelMarkers(model, 'fuego-runtime', []);
     }
   }, [error, code]);
+
+  // Sync financial sanity lint markers into Monaco editor.
+  useEffect(() => {
+    const instance = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!instance || !monaco) return;
+    const model = instance.getModel();
+    if (!model) return;
+
+    monaco.editor.setModelMarkers(
+      model,
+      'fuego-lint',
+      lintIssues.map((issue) => ({
+        severity:
+          issue.severity === 'warning'
+            ? monaco.MarkerSeverity.Warning
+            : monaco.MarkerSeverity.Info,
+        message: issue.suggestion ? `${issue.message} ${issue.suggestion}` : issue.message,
+        startLineNumber: issue.line,
+        startColumn: issue.column,
+        endLineNumber: issue.line,
+        endColumn: issue.endColumn,
+      })),
+    );
+  }, [lintIssues]);
+
+  // Sync live Ghost Values inline decorations with the Timeline Scrubber's inspected step.
+  useEffect(() => {
+    const instance = editorRef.current;
+    const monaco = monacoRef.current;
+    const collection = ghostDecorationsRef.current;
+    if (!instance || !monaco || !collection) return;
+    if (!ghostHintsEnabled || !inspectedStep) {
+      collection.set([]);
+      return;
+    }
+    const hints = buildGhostHintDecorations(code, inspectedStep, currency, paramValues);
+    const model = instance.getModel();
+    const lineCount = model ? model.getLineCount() : 1;
+    collection.set(
+      hints
+        .filter((h) => h.line <= lineCount)
+        .map((h) => {
+          const maxCol = model ? model.getLineMaxColumn(h.line) : 1;
+          return {
+            range: new monaco.Range(h.line, maxCol, h.line, maxCol),
+            options: {
+              after: {
+                content: h.text,
+                inlineClassName: 'fuego-ghost-hint',
+              },
+            },
+          };
+        }),
+    );
+  }, [code, inspectedStep, currency, paramValues, ghostHintsEnabled]);
 
   // Jump editor cursor when user clicks an error location chip.
   useEffect(() => {
@@ -406,6 +475,39 @@ export function EditorPane({
 
           {effectiveTab === 'code' ? (
             <div className="left-tab-tools">
+              <button
+                type="button"
+                className={
+                  lintIssues.length === 0
+                    ? 'lint-health-pill clean'
+                    : lintIssues.some((i) => i.severity === 'warning')
+                      ? 'lint-health-pill warn'
+                      : 'lint-health-pill info'
+                }
+                onClick={() => {
+                  if (lintIssues.length === 0 || !editorRef.current) return;
+                  const issue = lintIssues[lintCursorIdx % lintIssues.length];
+                  setLintCursorIdx((idx) => idx + 1);
+                  editorRef.current.revealLineInCenter(issue.line);
+                  editorRef.current.setPosition({ lineNumber: issue.line, column: issue.column });
+                  editorRef.current.focus();
+                }}
+                title={
+                  lintIssues.length === 0
+                    ? 'No financial sanity or Monte Carlo state-leak issues detected'
+                    : `${lintIssues.length} script health hint(s) — click to jump`
+                }
+              >
+                {lintIssues.length === 0 ? '✓ Clean' : `${lintIssues.length} hint${lintIssues.length > 1 ? 's' : ''}`}
+              </button>
+              <button
+                type="button"
+                className={ghostHintsEnabled ? 'ghost-button compact-button active-toggle' : 'ghost-button compact-button'}
+                onClick={() => setGhostHintsEnabled((v) => !v)}
+                title="Toggle live inline Ghost Values synced to Timeline Scrubber"
+              >
+                Ghost
+              </button>
               <button
                 type="button"
                 className={apiOpen ? 'ghost-button compact-button active-toggle' : 'ghost-button compact-button'}

@@ -5,11 +5,15 @@ import type {
   AllocationWeights,
   ContributeOptions,
   FireActions,
+  IncomeKeyframe,
   LogOptions,
   MarkMilestoneOptions,
+  PayDebtOptions,
+  RetireOptions,
   SellAssetOptions,
   SetExpenseOptions,
   SetIncomeOptions,
+  SweepTarget,
   TaxBracket,
   TransferOptions,
   WithdrawOptions,
@@ -48,8 +52,8 @@ export function createActions(engine: FireEngine): FireActions {
     addDebt(debtId, principal, annualRate, remainingYears, options?: AddDebtOptions) {
       engine.addDebt(debtId, principal, annualRate, remainingYears, options);
     },
-    payDebt(debtId, amount, fromAccount?: string) {
-      return engine.payDebt(debtId, amount, fromAccount);
+    payDebt(debtId, amount, fromAccount?: string, options?: PayDebtOptions) {
+      return engine.payDebt(debtId, amount, fromAccount, options);
     },
     refinanceDebt(debtId, newAnnualRate, newRemainingYears) {
       engine.refinanceDebt(debtId, newAnnualRate, newRemainingYears);
@@ -60,6 +64,9 @@ export function createActions(engine: FireEngine): FireActions {
 
     setIncome(sourceId, amount, options?: SetIncomeOptions) {
       engine.setIncome(sourceId, amount, options);
+    },
+    setIncomeSchedule(sourceId, keyframes: IncomeKeyframe[], options?: SetIncomeOptions) {
+      engine.setIncomeSchedule(sourceId, keyframes, options);
     },
     removeIncome(sourceId) {
       engine.removeIncome(sourceId);
@@ -83,6 +90,9 @@ export function createActions(engine: FireEngine): FireActions {
     setTaxBrackets(bracketsArray: TaxBracket[]) {
       engine.setTaxBrackets(bracketsArray);
     },
+    setTaxFilers(count: number) {
+      engine.setTaxFilers(count);
+    },
     setFxRate(fromCurrency, toCurrency, newRate) {
       engine.setFxRate(fromCurrency, toCurrency, newRate);
     },
@@ -90,6 +100,15 @@ export function createActions(engine: FireEngine): FireActions {
       engine.setAllocation(weights);
     },
 
+    once(key: string, conditionOrFn: boolean | (() => void), fn?: () => void) {
+      return engine.once(key, conditionOrFn, fn);
+    },
+    sweepSurplus(fromAccount: string, buffer: number, targets: SweepTarget[]) {
+      return engine.sweepSurplus(fromAccount, buffer, targets);
+    },
+    retire(options?: RetireOptions) {
+      engine.retire(options);
+    },
     markMilestone(label, options?: MarkMilestoneOptions) {
       engine.markMilestone(label, options);
     },

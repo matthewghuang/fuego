@@ -45,6 +45,8 @@ export interface MarketConfig {
   [assetClass: string]: MarketAssumption | undefined;
 }
 
+export type TaxPreset = 'CA' | 'US';
+
 export interface TaxBracket {
   /** Upper bound of real annual income in this bracket. Use null/undefined for no limit. */
   upTo?: number | null;
@@ -57,6 +59,10 @@ export interface TaxConfig {
   flatRate?: number;
   /** Progressive brackets in real reporting-currency annual income. */
   brackets?: TaxBracket[];
+  /** Built-in progressive tax bracket preset ('CA' | 'US'). */
+  preset?: TaxPreset;
+  /** Number of tax filers (scales bracket thresholds, e.g., 2 for married/dual-filer). */
+  filers?: number;
 }
 
 export interface FireExpenseTargets {
@@ -162,6 +168,10 @@ export interface FireConfig {
   seed?: number;
   /** Interactive controls rendered in the UI and read with sim.param(). */
   params?: ParamDefinition[];
+  /** Declarative one-time life events triggered by age, year, or condition. */
+  events?: LifeEventConfig[];
+  /** Declarative life-stage expense/income overrides active over age/year windows. */
+  stages?: LifeStageConfig[];
 }
 
 export interface RunMeta {
@@ -255,10 +265,89 @@ export interface AddDebtOptions {
   shortTerm?: boolean;
 }
 
+export interface PayDebtOptions {
+  /** When true, `amount` is treated as nominal currency and converted to real automatically. */
+  nominal?: boolean;
+}
+
 export interface PayDebtResult {
   principalPaid: number;
   interestPaid: number;
   remainingBalance: number;
+}
+
+export interface SweepTargetConfig {
+  account: string;
+  /** Maximum annual real contribution to this account in this step. */
+  maxAnnual?: number;
+  /** Optional carryforward key; unused annual room rolls forward to future years. */
+  carryforwardKey?: string;
+  currency?: string;
+}
+
+export type SweepTarget = string | SweepTargetConfig;
+
+export interface SweepSurplusResult {
+  swept: number;
+  remaining: number;
+  byAccount: Record<string, number>;
+}
+
+export interface RetireOptions {
+  allocation?: AllocationWeights;
+  phase?: string;
+  milestone?: string;
+  color?: string;
+  log?: boolean;
+  keepActiveIncomes?: boolean;
+}
+
+export interface IncomeKeyframe {
+  year?: number;
+  age?: number;
+  amount: number;
+  /** Optional real annual growth rate applied after this keyframe. */
+  growthAfter?: number;
+}
+
+export interface GuardrailOptions {
+  /** Drawdown threshold to trigger spending cut (default: -0.15). */
+  trigger?: number;
+  /** Drawdown threshold to recover normal spending (default: -0.05). */
+  recover?: number;
+  /** Spending cut fraction when triggered (default: 0.10 for 10% cut). */
+  cut?: number;
+  /** Asset class to monitor (default: 'equities'). */
+  assetClass?: string;
+  /** Optional state key if multiple independent guardrails are used. */
+  key?: string;
+}
+
+export interface LifeEventConfig {
+  id?: string;
+  atAge?: number | ((params: Readonly<ParamValues>) => number);
+  atYear?: number | ((params: Readonly<ParamValues>) => number);
+  when?: (sim: FireSim, params: Readonly<ParamValues>) => boolean;
+  milestone?: string;
+  color?: string;
+  log?: string | ((sim: FireSim, params: Readonly<ParamValues>) => string);
+  run?: (sim: FireSim, actions: FireActions, params: Readonly<ParamValues>) => void;
+}
+
+export interface LifeStageConfig {
+  id: string;
+  fromAge?: number | ((params: Readonly<ParamValues>) => number);
+  toAge?: number | ((params: Readonly<ParamValues>) => number);
+  fromYear?: number | ((params: Readonly<ParamValues>) => number);
+  toYear?: number | ((params: Readonly<ParamValues>) => number);
+  when?: (sim: FireSim, params: Readonly<ParamValues>) => boolean;
+  phase?: string;
+  milestone?: string;
+  color?: string;
+  expenses?: Record<string, number> | ((params: Readonly<ParamValues>, sim: FireSim) => Record<string, number>);
+  removeExpenses?: string[];
+  incomes?: Record<string, number> | ((params: Readonly<ParamValues>, sim: FireSim) => Record<string, number>);
+  removeIncomes?: string[];
 }
 
 export interface SetIncomeOptions {
@@ -290,6 +379,8 @@ export interface FireSim {
   readonly month: number;
   readonly age: number;
   readonly stepIndex: number;
+  /** Read-only typed map of all current parameter values (no Number() casting needed). */
+  readonly params: Readonly<ParamValues>;
 
   /** Current UI control value, or the definition's default when unset. */
   param(id: string): ParamValue;
@@ -309,7 +400,11 @@ export interface FireSim {
   debtBalance(debtId: string): number;
   totalDebt(): number;
   liquidNetWorth(): number;
+  /** Liquid net worth minus all debt (short-term + long-term). */
+  netLiquidWorth(): number;
   netWorth(): number;
+  /** Formats a monetary value in the reporting or specified currency for clean logs. */
+  fmt(amount: number, currency?: string): string;
 
   income(sourceId?: string): number;
   expense(bucketId?: string): number;
@@ -322,10 +417,19 @@ export interface FireSim {
   baristaFireGap(annualExpenses: number, partTimeIncome: number, swr?: number): number;
   fireProgress(mode: FireMode, annualExpenses: number, options?: FireProgressOptions): number;
   yearsUntil(targetBalance: number, realReturn?: number, annualContribution?: number): number;
+  /** Bridge-adjusted FIRE number: steady-state FIRE target + PV of temporary higher-spend years. */
+  bridgeFireNumber(
+    longTermSpend: number,
+    swr: number,
+    futureSpends: number[],
+    discountRate?: number,
+  ): number;
 
   marketReturn(assetClass?: string): number;
   drawdown(assetClass?: string): number;
   rollingReturn(years: number, assetClass?: string): number;
+  /** Stateful per-run drawdown guardrail multiplier (e.g. returns 0.9 during >15% drops). */
+  guardrailMultiplier(options?: GuardrailOptions): number;
   hasReachedMilestone(label: string): boolean;
 }
 
@@ -362,11 +466,22 @@ export interface FireActions {
     remainingYears: number,
     options?: AddDebtOptions,
   ): void;
-  payDebt(debtId: string, amount: number, fromAccount?: string): PayDebtResult;
+  payDebt(
+    debtId: string,
+    amount: number,
+    fromAccount?: string,
+    options?: PayDebtOptions,
+  ): PayDebtResult;
   refinanceDebt(debtId: string, newAnnualRate: number, newRemainingYears: number): void;
   forgiveDebt(debtId: string, amount: number): void;
 
   setIncome(sourceId: string, amount: number, options?: SetIncomeOptions): void;
+  /** Sets an income stream by interpolating across year/age keyframes. */
+  setIncomeSchedule(
+    sourceId: string,
+    keyframes: IncomeKeyframe[],
+    options?: SetIncomeOptions,
+  ): void;
   removeIncome(sourceId: string): void;
   setExpenseBucket(bucketId: string, amount: number, options?: SetExpenseOptions): void;
   removeExpenseBucket(bucketId: string): void;
@@ -375,14 +490,23 @@ export interface FireActions {
   setPhase(phaseName: string): void;
   setTaxRate(rate: number): void;
   setTaxBrackets(bracketsArray: TaxBracket[]): void;
+  /** Scales the active tax brackets by filer count (e.g. 2 for dual-filer). */
+  setTaxFilers(count: number): void;
   setFxRate(fromCurrency: string, toCurrency: string, newRate: number): void;
   setAllocation(weights: AllocationWeights): void;
+
+  /** Executes `fn` at most once per simulation run when `condition` is truthy. */
+  once(key: string, conditionOrFn: boolean | (() => void), fn?: () => void): boolean;
+  /** Sweeps surplus above `buffer` from `fromAccount` into target accounts in order. */
+  sweepSurplus(fromAccount: string, buffer: number, targets: SweepTarget[]): SweepSurplusResult;
+  /** One-call retirement transition: removes active incomes, sets phase, allocation & milestone. */
+  retire(options?: RetireOptions): void;
 
   markMilestone(label: string, options?: MarkMilestoneOptions): void;
   log(message: string, options?: LogOptions): void;
 }
 
-export type FireHook = (sim: FireSim, actions: FireActions) => void;
+export type FireHook = (sim: FireSim, actions: FireActions, params: Readonly<ParamValues>) => void;
 
 export interface FireScript {
   config: FireConfig;

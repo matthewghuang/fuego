@@ -103,11 +103,17 @@ interface TaxBracket {
   rate: number;
 }
 
+type TaxPreset = "CA" | "US";
+
 interface TaxConfig {
   /** Flat rate from 0 to 1; takes precedence over brackets when present. Default: 0.2. */
   flatRate?: number;
   /** Progressive brackets in real reporting-currency annual income. */
   brackets?: TaxBracket[];
+  /** Built-in progressive bracket preset ("CA" | "US"). */
+  preset?: TaxPreset;
+  /** Number of tax filers (scales bracket thresholds, e.g. 2 for dual-filer). */
+  filers?: number;
 }
 
 interface FireExpenseTargets {
@@ -240,8 +246,91 @@ interface FireConfig {
   cashAccount?: string;
   /** Base Monte Carlo seed. Default: 42. */
   seed?: number;
-  /** Interactive UI controls. Read values with sim.param(id) / sim.allParams(). */
+  /** Interactive UI controls. Read values with sim.param(id) or sim.params.<id>. */
   params?: ParamDefinition[];
+  /** Declarative one-time life events triggered by age, year, or condition. */
+  events?: LifeEventConfig[];
+  /** Declarative life-stage expense/income overrides active over age/year windows. */
+  stages?: LifeStageConfig[];
+}
+
+interface PayDebtOptions {
+  /** When true, amount is nominal and is converted to real by inflationFactor(). */
+  nominal?: boolean;
+}
+
+interface SweepTargetConfig {
+  account: string;
+  /** Maximum annual real contribution in this step. */
+  maxAnnual?: number;
+  /** Optional carryforward key; unused annual room rolls forward to future years. */
+  carryforwardKey?: string;
+  currency?: string;
+}
+
+type SweepTarget = string | SweepTargetConfig;
+
+interface SweepSurplusResult {
+  swept: number;
+  remaining: number;
+  byAccount: Record<string, number>;
+}
+
+interface RetireOptions {
+  allocation?: AllocationWeights;
+  phase?: string;
+  milestone?: string;
+  color?: string;
+  log?: boolean;
+  keepActiveIncomes?: boolean;
+}
+
+interface IncomeKeyframe {
+  year?: number;
+  age?: number;
+  amount: number;
+  /** Real annual growth rate applied after this keyframe. */
+  growthAfter?: number;
+}
+
+interface GuardrailOptions {
+  /** Drawdown threshold to trigger spending cut (default: -0.15). */
+  trigger?: number;
+  /** Drawdown threshold to recover normal spending (default: -0.05). */
+  recover?: number;
+  /** Spending cut fraction when triggered (default: 0.10). */
+  cut?: number;
+  /** Asset class to monitor (default: "equities"). */
+  assetClass?: string;
+  /** Optional state key when using multiple guardrails. */
+  key?: string;
+}
+
+interface LifeEventConfig {
+  id?: string;
+  atAge?: number | ((params: Readonly<ParamValues>) => number);
+  atYear?: number | ((params: Readonly<ParamValues>) => number);
+  when?: (sim: FireSim, params: Readonly<ParamValues>) => boolean;
+  milestone?: string;
+  color?: string;
+  log?: string | ((sim: FireSim, params: Readonly<ParamValues>) => string);
+  run?: (sim: FireSim, actions: FireActions, params: Readonly<ParamValues>) => void;
+}
+
+interface LifeStageConfig {
+  id: string;
+  fromAge?: number | ((params: Readonly<ParamValues>) => number);
+  toAge?: number | ((params: Readonly<ParamValues>) => number);
+  fromYear?: number | ((params: Readonly<ParamValues>) => number);
+  toYear?: number | ((params: Readonly<ParamValues>) => number);
+  when?: (sim: FireSim, params: Readonly<ParamValues>) => boolean;
+  phase?: string;
+  milestone?: string;
+  color?: string;
+  expenses?: Record<string, number> | ((params: Readonly<ParamValues>, sim: FireSim) => Record<string, number>);
+  removeExpenses?: string[];
+  incomes?: Record<string, number> | ((params: Readonly<ParamValues>, sim: FireSim) => Record<string, number>);
+  removeIncomes?: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -299,7 +388,8 @@ interface FireSim {
   readonly age: number;
   /** Zero-based step index. */
   readonly stepIndex: number;
-
+  /** Read-only typed map of all current parameter values (no Number() casting needed). */
+  readonly params: Readonly<ParamValues>;
   /**
    * Current value of a UI parameter from config.params, or its default when
    * unset. Throws for an id not declared in config.params.
@@ -333,9 +423,12 @@ interface FireSim {
   totalDebt(): number;
   /** Liquid accounts + liquid assets - shortTerm-flagged debts. Illiquid assets are excluded. */
   liquidNetWorth(): number;
+  /** Liquid net worth minus all debt (short-term + long-term). */
+  netLiquidWorth(): number;
   /** Liquid accounts + all assets (liquid and illiquid) - total debt. */
   netWorth(): number;
-
+  /** Formats a monetary value in the reporting or specified currency for clean logs. */
+  fmt(amount: number, currency?: string): string;
   /**
    * Current-step income for one source, or the total across all sources.
    * Amounts are real reporting currency and prorated for monthly steps.
@@ -372,13 +465,16 @@ interface FireSim {
   fireProgress(mode: FireMode, annualExpenses: number, options?: FireProgressOptions): number;
   /** Years for liquidNetWorth to reach targetBalance at realReturn plus an end-of-year annualContribution. */
   yearsUntil(targetBalance: number, realReturn?: number, annualContribution?: number): number;
-
+  /** Bridge-adjusted FIRE number: steady-state FIRE target + PV of temporary higher-spend years. */
+  bridgeFireNumber(longTermSpend: number, swr: number, futureSpends: number[], discountRate?: number): number;
   /** Latest completed/current step return for an asset class (default "equities"). */
   marketReturn(assetClass?: string): number;
   /** Latest peak-to-trough drop for an asset class, from 0 to -1 (for example -0.22). */
   drawdown(assetClass?: string): number;
   /** Annualized return over the trailing N years of realised market history. */
   rollingReturn(years: number, assetClass?: string): number;
+  /** Stateful per-run drawdown guardrail multiplier (e.g. returns 0.9 during >15% drops). */
+  guardrailMultiplier(options?: GuardrailOptions): number;
   /** True once actions.markMilestone(label) has been called. */
   hasReachedMilestone(label: string): boolean;
 }
@@ -533,8 +629,8 @@ interface FireActions {
    * the same basis; for amortizing debts it acts as a higher payment.
    */
   addDebt(debtId: string, principal: number, annualRate: number, remainingYears: number, options?: AddDebtOptions): void;
-  /** Make an extra principal payment from fromAccount (real reporting amount); interestPaid is always 0. */
-  payDebt(debtId: string, amount: number, fromAccount?: string): PayDebtResult;
+  /** Make an extra principal payment from fromAccount; pass { nominal: true } for nominal payments. */
+  payDebt(debtId: string, amount: number, fromAccount?: string, options?: PayDebtOptions): PayDebtResult;
   /** Change the rate and remaining term, then recompute the amortizing payment from the current balance. */
   refinanceDebt(debtId: string, newAnnualRate: number, newRemainingYears: number): void;
   /** Forgive debt principal (real reporting amount) without a cash payment. */
@@ -542,6 +638,8 @@ interface FireActions {
 
   /** Upsert an annual income stream in the given currency. Amounts are real when inflationIndexed is true. */
   setIncome(sourceId: string, amount: number, options?: SetIncomeOptions): void;
+  /** Set an income stream by interpolating across year/age keyframes. */
+  setIncomeSchedule(sourceId: string, keyframes: IncomeKeyframe[], options?: SetIncomeOptions): void;
   removeIncome(sourceId: string): void;
   /** Upsert an annual expense bucket. Amounts are real when inflationIndexed is true. */
   setExpenseBucket(bucketId: string, amount: number, options?: SetExpenseOptions): void;
@@ -558,11 +656,19 @@ interface FireActions {
   setTaxRate(rate: number): void;
   /** Replace the tax config with progressive brackets; the final bracket is unlimited. */
   setTaxBrackets(bracketsArray: TaxBracket[]): void;
+  /** Scale the active progressive tax brackets by filer count (e.g. 2 for dual-filer). */
+  setTaxFilers(count: number): void;
   /** Set units of toCurrency per 1 unit of fromCurrency, allowing scripted FX shocks. */
   setFxRate(fromCurrency: string, toCurrency: string, newRate: number): void;
   /** Set target allocation on all non-cash-equivalent accounts and for fireProgress defaults. */
   setAllocation(weights: AllocationWeights): void;
 
+  /** Execute fn at most once per simulation run when condition is truthy. */
+  once(key: string, conditionOrFn: boolean | (() => void), fn?: () => void): boolean;
+  /** Sweep surplus above buffer from fromAccount into target accounts in order. */
+  sweepSurplus(fromAccount: string, buffer: number, targets: SweepTarget[]): SweepSurplusResult;
+  /** One-call retirement transition: removes active incomes, sets phase, allocation & milestone. */
+  retire(options?: RetireOptions): void;
   /** Pin a milestone marker; the same label is only recorded once. */
   markMilestone(label: string, options?: MarkMilestoneOptions): void;
   /** Append a timeline event. Use level "warn" for guardrails and funding shortfalls. */
@@ -574,8 +680,7 @@ interface FireActions {
 // Add @param {FireSim} sim and @param {FireActions} actions above each one.
 // ---------------------------------------------------------------------------
 
-type FireHook = (sim: FireSim, actions: FireActions) => void;
-
+type FireHook = (sim: FireSim, actions: FireActions, params: Readonly<ParamValues>) => void;
 interface FireHooks {
   /** Runs once per run before step 0. Use it to reset script variables during Monte Carlo. */
   onInit?: FireHook;

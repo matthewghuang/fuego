@@ -16,6 +16,7 @@ import type {
   FireMode,
   FireProgressOptions,
   FireSim,
+  GuardrailOptions,
   MarketAssumption,
   ParamValue,
   ParamValues,
@@ -89,6 +90,7 @@ export interface SimSnapshotState {
   baristaIncome?: number;
   reachedMilestones: Set<string>;
   paramValues: ParamValues;
+  guardrailResolver?: (options?: GuardrailOptions) => number;
 }
 
 const FIRE_MODES: Record<string, true> = {
@@ -270,6 +272,9 @@ export function createSimSnapshotFromState(state: SimSnapshotState): FireSim {
     get stepIndex() {
       return state.stepIndex;
     },
+    get params() {
+      return Object.freeze({ ...state.paramValues });
+    },
 
     param(id: string) {
       const key = String(id);
@@ -337,10 +342,24 @@ export function createSimSnapshotFromState(state: SimSnapshotState): FireSim {
     liquidNetWorth() {
       return liquidNetWorthState(state);
     },
+    netLiquidWorth() {
+      return liquidNetWorthState(state) - totalDebtState(state);
+    },
     netWorth() {
       return totalAssetsState(state) - totalDebtState(state);
     },
-
+    fmt(amount: number, currency: string = state.reportingCurrency) {
+      const code = String(currency || state.reportingCurrency).toUpperCase();
+      try {
+        return new Intl.NumberFormat('en-US', {
+          style: 'currency',
+          currency: code,
+          maximumFractionDigits: 0,
+        }).format(Math.round(amount));
+      } catch {
+        return `${code} ${Math.round(amount).toLocaleString('en-US')}`;
+      }
+    },
     income(sourceId?: string) {
       if (sourceId !== undefined) {
         const income = state.incomes[sourceId];
@@ -413,7 +432,22 @@ export function createSimSnapshotFromState(state: SimSnapshotState): FireSim {
     yearsUntil(targetBalance: number, realReturn: number = 0.05, annualContribution: number = 0) {
       return yearsUntilBalance(liquidNetWorthState(state), targetBalance, realReturn, annualContribution);
     },
-
+    bridgeFireNumber(
+      longTermSpend: number,
+      swr: number = state.swr,
+      futureSpends: number[] = [],
+      discountRate: number = 0.035,
+    ) {
+      const base = fireNumber(longTermSpend, swr);
+      let pvBridge = 0;
+      for (let i = 0; i < futureSpends.length; i += 1) {
+        const delta = futureSpends[i] - longTermSpend;
+        if (delta > 0) {
+          pvBridge += delta / Math.pow(1 + discountRate, i + 1);
+        }
+      }
+      return base + pvBridge;
+    },
     marketReturn(assetClass: string = 'equities') {
       requireAssetClass(state, assetClass);
       return state.lastReturns[assetClass] ?? 0;
@@ -432,6 +466,14 @@ export function createSimSnapshotFromState(state: SimSnapshotState): FireSim {
       let growth = 1;
       for (const value of trailing) growth *= 1 + value;
       return Math.pow(growth, state.periodsPerYear / trailing.length) - 1;
+    },
+    guardrailMultiplier(options?: GuardrailOptions) {
+      if (state.guardrailResolver) return state.guardrailResolver(options);
+      const trigger = options?.trigger ?? -0.15;
+      const cut = options?.cut ?? 0.1;
+      const assetClass = options?.assetClass ?? 'equities';
+      const dd = state.drawdowns[assetClass] ?? 0;
+      return dd < trigger ? Math.max(0, 1 - cut) : 1;
     },
     hasReachedMilestone(label: string) {
       return state.reachedMilestones.has(String(label));

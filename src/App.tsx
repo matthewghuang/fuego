@@ -12,6 +12,7 @@ import {
   type EditorJumpTarget,
   type LeftPaneTab,
 } from './components/EditorPane';
+import { GoalSeekModal } from './components/GoalSeekModal';
 import {
   CheckIcon,
   FlameIcon,
@@ -168,6 +169,7 @@ export function App() {
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<'library' | 'wizard'>('library');
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [goalSeekOpen, setGoalSeekOpen] = useState(false);
   const [baseline, setBaseline] = useState<PinnedBaseline | null>(null);
   const [sensitivity, setSensitivity] = useState<SensitivityResult | null>(null);
   const [sensitivityRunning, setSensitivityRunning] = useState(false);
@@ -904,8 +906,42 @@ export function App() {
     if (openInspector !== undefined) setInspectorOpen(openInspector);
   };
 
+  const inspectedStep = useMemo(() => {
+    const repSteps = result?.monteCarlo?.representativePaths?.p50?.steps ?? result?.steps ?? [];
+    if (repSteps.length === 0) return null;
+    const safeIdx = Math.max(0, Math.min(repSteps.length - 1, scrubIndex));
+    return repSteps[safeIdx] ?? null;
+  }, [result, scrubIndex]);
+
+  const handleInsertEventSnippet = (snippet: string) => {
+    const curr = codeRef.current;
+    const hookMatch = /function\s+onYearStart\s*\([^)]*\)\s*\{/.exec(curr);
+    let nextCode: string;
+    if (hookMatch && hookMatch.index !== undefined) {
+      const insertAt = hookMatch.index + hookMatch[0].length;
+      const indented = snippet
+        .split('\n')
+        .map((line) => `  ${line}`)
+        .join('\n');
+      nextCode = `${curr.slice(0, insertAt)}\n${indented}\n${curr.slice(insertAt)}`;
+    } else {
+      nextCode = `${curr.trimEnd()}\n\nfunction onYearStart(sim, actions) {\n  ${snippet.split('\n').join('\n  ')}\n}\n`;
+    }
+    handleCodeChange(nextCode);
+    scheduleAutoRun(120);
+    showToast('Added life event to script and re-running.');
+  };
+
   const commandItems = useMemo<CommandItem[]>(() => {
     const items: CommandItem[] = [
+      {
+        id: 'act-goalseek',
+        group: 'Actions',
+        title: 'Goal-Seek Full FIRE Age…',
+        subtitle: 'Solve parameter adjustments to retire earlier',
+        keywords: 'solver target age fire',
+        run: () => setGoalSeekOpen(true),
+      },
       {
         id: 'act-run',
         group: 'Actions',
@@ -1217,6 +1253,8 @@ export function App() {
             onCodeChange={handleCodeChange}
             error={error}
             jumpTarget={jumpTarget}
+            inspectedStep={inspectedStep}
+            currency={currency}
             theme={settings.theme}
             fontSize={settings.fontSize}
             onFontSizeChange={handleFontSizeChange}
@@ -1287,6 +1325,8 @@ export function App() {
             onJumpToError={handleJumpToError}
             onExportCsv={handleExportCsv}
             onRun={() => executeRun()}
+            onOpenGoalSeek={() => setGoalSeekOpen(true)}
+            onInsertEventSnippet={handleInsertEventSnippet}
           />
         </section>
       </main>
@@ -1314,6 +1354,22 @@ export function App() {
         open={paletteOpen}
         items={commandItems}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <GoalSeekModal
+        open={goalSeekOpen}
+        code={code}
+        paramValues={controlValues}
+        currency={currency}
+        currentFireAge={
+          (result?.monteCarlo?.representativePaths?.p50?.summary ?? result?.summary)?.fireAges.full ?? null
+        }
+        seed={42}
+        onApplyParam={(id, val) => {
+          handleParamChange(id, val);
+          showToast(`Updated parameter to hit target FIRE age.`);
+        }}
+        onClose={() => setGoalSeekOpen(false)}
       />
 
       {toast ? (

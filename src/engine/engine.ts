@@ -5,6 +5,7 @@ import {
   normalizePaymentType,
   normalizeTaxBrackets,
   requireCurrency,
+  scaleTaxBrackets,
   type NormalizedDebt,
   type ResolvedConfig,
 } from './config';
@@ -45,19 +46,27 @@ import type {
   FireHook,
   FireMode,
   FireScript,
+  GuardrailOptions,
+  IncomeKeyframe,
+  LifeEventConfig,
+  LifeStageConfig,
   LogOptions,
   MarkMilestoneOptions,
   Milestone,
   ParamDefinition,
   ParamValues,
+  PayDebtOptions,
   PaymentType,
   PayDebtResult,
+  RetireOptions,
   SellAssetOptions,
   SellAssetResult,
   SetExpenseOptions,
   SetIncomeOptions,
   SimStep,
   SimulationSummary,
+  SweepSurplusResult,
+  SweepTarget,
   TaxBracket,
   TaxConfig,
   TimelineEvent,
@@ -213,9 +222,16 @@ export class FireEngine {
   private readonly lastReturns: Record<string, number> = {};
 
   private readonly reachedMilestones = new Set<string>();
+  private readonly onceKeys = new Set<string>();
+  private readonly guardrailStates = new Map<string, boolean>();
+  private readonly carryforwardRooms = new Map<string, number>();
+  private readonly carryforwardUpdatedStep = new Map<string, number>();
+  private readonly activeStageExpenses = new Map<string, Set<string>>();
+  private readonly activeStageIncomes = new Map<string, Set<string>>();
+  private taxFilers = 1;
+  private baseTaxBrackets: TaxBracket[] | null = null;
   private pendingEvents: TimelineEvent[] = [];
   private pendingMilestones: Milestone[] = [];
-
   private currentPhase: string;
   private stepPhase: string;
   private stepIndex = 0;
@@ -290,12 +306,19 @@ export class FireEngine {
 
     this.fxRates = { ...this.cfg.fxRates };
     this.tax = cloneTax(this.cfg.tax);
+    this.taxFilers = this.cfg.tax.filers ?? 1;
+    if (this.tax.brackets) {
+      const factor = Math.max(1, this.taxFilers);
+      this.baseTaxBrackets = this.tax.brackets.map((b) => ({
+        upTo: b.upTo == null ? null : b.upTo / factor,
+        rate: b.rate,
+      }));
+    }
     this.allocation = { ...this.cfg.allocation };
     this.market = {};
     for (const [assetClass, assumption] of Object.entries(this.cfg.market)) {
       this.market[assetClass] = { ...assumption };
       this.marketHistory[assetClass] = [];
-      this.marketIndex[assetClass] = 1;
       this.marketPeak[assetClass] = 1;
       this.drawdowns[assetClass] = 0;
       this.lastReturns[assetClass] = 0;
@@ -335,10 +358,9 @@ export class FireEngine {
 
       const isYearStart = periods === 1 || step % periods === 0;
       const isYearEnd = periods === 1 || step % periods === periods - 1;
-
+      this.processDeclarativeStagesAndEvents(actions);
       if (isYearStart) this.callHook(script.onYearStart, actions);
       if (periods === 12) this.callHook(script.onMonthStart, actions);
-
       this.processIncome();
       this.serviceDebts();
       this.payExpenses();
@@ -374,7 +396,133 @@ export class FireEngine {
   private callHook(hook: FireHook | undefined, actions: FireActions): void {
     if (!hook) return;
     const sim = createSimSnapshotFromState(this.toSnapshotState());
-    hook(sim, actions);
+    hook(sim, actions, sim.params);
+  }
+
+  private resolveNumOrFn(
+    val: number | ((params: Readonly<ParamValues>) => number) | undefined,
+    params: Readonly<ParamValues>,
+  ): number | undefined {
+    if (val === undefined) return undefined;
+    return typeof val === 'function' ? val(params) : val;
+  }
+
+  private processDeclarativeStagesAndEvents(actions: FireActions): void {
+    if (this.cfg.stages.length === 0 && this.cfg.events.length === 0) return;
+    const sim = createSimSnapshotFromState(this.toSnapshotState());
+    const params = sim.params;
+
+    // 1. Declarative life stages (only active during their window, clean up on exit)
+    for (const stage of this.cfg.stages) {
+      const fromAge = this.resolveNumOrFn(stage.fromAge, params);
+      const toAge = this.resolveNumOrFn(stage.toAge, params);
+      const fromYear = this.resolveNumOrFn(stage.fromYear, params);
+      const toYear = this.resolveNumOrFn(stage.toYear, params);
+
+      let active = true;
+      if (fromAge !== undefined && this.age + 1e-9 < fromAge) active = false;
+      if (toAge !== undefined && this.age + 1e-9 >= toAge) active = false;
+      if (fromYear !== undefined && this.year < fromYear) active = false;
+      if (active && stage.when) active = Boolean(stage.when(sim, params));
+
+      if (active) {
+        if (stage.phase && this.currentPhase !== stage.phase) {
+          this.setPhase(stage.phase);
+        }
+        if (stage.milestone && !this.reachedMilestones.has(stage.milestone)) {
+          this.markMilestone(stage.milestone, stage.color ? { color: stage.color } : undefined);
+        }
+        if (stage.removeExpenses) {
+          for (const id of stage.removeExpenses) {
+            if (this.expenseBuckets.has(id)) this.removeExpenseBucket(id);
+          }
+        }
+        if (stage.expenses) {
+          const map = typeof stage.expenses === 'function' ? stage.expenses(params, sim) : stage.expenses;
+          let added = this.activeStageExpenses.get(stage.id);
+          if (!added) {
+            added = new Set<string>();
+            this.activeStageExpenses.set(stage.id, added);
+          }
+          for (const [id, amt] of Object.entries(map)) {
+            this.setExpenseBucket(id, amt);
+            added.add(id);
+          }
+        }
+        if (stage.removeIncomes) {
+          for (const id of stage.removeIncomes) {
+            if (this.incomes.has(id)) this.removeIncome(id);
+          }
+        }
+        if (stage.incomes) {
+          const map = typeof stage.incomes === 'function' ? stage.incomes(params, sim) : stage.incomes;
+          let added = this.activeStageIncomes.get(stage.id);
+          if (!added) {
+            added = new Set<string>();
+            this.activeStageIncomes.set(stage.id, added);
+          }
+          for (const [id, amt] of Object.entries(map)) {
+            this.setIncome(id, amt);
+            added.add(id);
+          }
+        }
+      } else {
+        const prevExp = this.activeStageExpenses.get(stage.id);
+        if (prevExp) {
+          for (const id of prevExp) this.expenseBuckets.delete(id);
+          this.activeStageExpenses.delete(stage.id);
+        }
+        const prevInc = this.activeStageIncomes.get(stage.id);
+        if (prevInc) {
+          for (const id of prevInc) this.incomes.delete(id);
+          this.activeStageIncomes.delete(stage.id);
+        }
+      }
+    }
+
+    // 2. Declarative one-time life events
+    this.cfg.events.forEach((evt: LifeEventConfig, idx: number) => {
+      const key = `__evt_${evt.id ?? idx}`;
+      if (this.onceKeys.has(key)) return;
+      const atAge = this.resolveNumOrFn(evt.atAge, params);
+      const atYear = this.resolveNumOrFn(evt.atYear, params);
+      let triggered = true;
+      if (atAge !== undefined && this.age + 1e-9 < atAge) triggered = false;
+      if (atYear !== undefined && this.year < atYear) triggered = false;
+      if (triggered && evt.when) triggered = Boolean(evt.when(sim, params));
+      if (!triggered) return;
+
+      this.onceKeys.add(key);
+      if (evt.milestone) {
+        this.markMilestone(evt.milestone, evt.color ? { color: evt.color } : undefined);
+      }
+      if (evt.log) {
+        const msg = typeof evt.log === 'function' ? evt.log(sim, params) : evt.log;
+        this.log(msg, { onlyOnRun: 0 });
+      }
+      if (evt.run) {
+        evt.run(sim, actions, params);
+      }
+    });
+  }
+
+  resolveGuardrail(options?: GuardrailOptions): number {
+    const key = options?.key ?? 'default';
+    const trigger = options?.trigger ?? -0.15;
+    const recover = options?.recover ?? -0.05;
+    const cut = options?.cut ?? 0.1;
+    const assetClass = options?.assetClass ?? 'equities';
+    const dd = this.drawdowns[assetClass] ?? 0;
+
+    let active = this.guardrailStates.get(key) ?? false;
+    if (!active && dd < trigger) {
+      active = true;
+      this.guardrailStates.set(key, true);
+    } else if (active && dd > recover) {
+      active = false;
+      this.guardrailStates.set(key, false);
+    }
+    return active ? Math.max(0, 1 - cut) : 1;
   }
 
   // ---------------------------------------------------------------------------
@@ -766,6 +914,7 @@ export class FireEngine {
       baristaIncome: this.cfg.baristaIncome,
       reachedMilestones: new Set(this.reachedMilestones),
       paramValues: { ...this.paramValues },
+      guardrailResolver: (options?: GuardrailOptions) => this.resolveGuardrail(options),
     };
   }
 
@@ -1137,13 +1286,21 @@ export class FireEngine {
     this.debts.set(id, this.buildDebtState(init));
   }
 
-  payDebt(debtId: string, amount: number, fromAccount: string = 'taxable'): PayDebtResult {
+  payDebt(
+    debtId: string,
+    amount: number,
+    fromAccount: string = 'taxable',
+    options?: PayDebtOptions,
+  ): PayDebtResult {
     const debt = this.requireDebt(String(debtId));
     const account = this.requireAccount(String(fromAccount));
     assertNonNegative(amount, 'amount');
+    const opts = readOptions(options, 'payDebt options');
+    const nominalPayment = readOptionBoolean(opts, 'nominal', false);
+    const realAmount = nominalPayment ? amount / this.inflationFactor : amount;
     const fx = crossRate(this.fxRates, debt.currency, this.cfg.currency);
     const priceFactor = debt.nominal ? this.inflationFactor : 1;
-    const availableReporting = Math.min(amount, account.balance);
+    const availableReporting = Math.min(realAmount, account.balance);
     const nativeWanted = (availableReporting * priceFactor) / fx;
     const nativePaid = Math.min(debt.balanceNative, Math.max(0, nativeWanted));
     const costReporting = (nativePaid * fx) / priceFactor;
@@ -1207,6 +1364,48 @@ export class FireEngine {
     });
   }
 
+  setIncomeSchedule(
+    sourceId: string,
+    keyframes: IncomeKeyframe[],
+    options?: SetIncomeOptions,
+  ): void {
+    if (!Array.isArray(keyframes) || keyframes.length === 0) {
+      throw new Error('setIncomeSchedule requires at least one keyframe.');
+    }
+    const useYear = keyframes[0].year !== undefined;
+    const sorted = [...keyframes].sort((a, b) => {
+      const ka = useYear ? (a.year ?? 0) : (a.age ?? 0);
+      const kb = useYear ? (b.year ?? 0) : (b.age ?? 0);
+      return ka - kb;
+    });
+    const coord = useYear ? this.year : this.age;
+    const keyVal = (kf: IncomeKeyframe) => (useYear ? (kf.year ?? 0) : (kf.age ?? 0));
+
+    let amount = sorted[0].amount;
+    if (coord <= keyVal(sorted[0])) {
+      amount = sorted[0].amount;
+    } else if (coord >= keyVal(sorted[sorted.length - 1])) {
+      const last = sorted[sorted.length - 1];
+      const growth = last.growthAfter ?? 0;
+      const elapsed = Math.max(0, coord - keyVal(last));
+      amount = last.amount * Math.pow(1 + growth, elapsed);
+    } else {
+      for (let i = 0; i < sorted.length - 1; i += 1) {
+        const a = sorted[i];
+        const b = sorted[i + 1];
+        const ka = keyVal(a);
+        const kb = keyVal(b);
+        if (coord >= ka && coord <= kb) {
+          const span = Math.max(1e-9, kb - ka);
+          const t = (coord - ka) / span;
+          amount = a.amount + (b.amount - a.amount) * t;
+          break;
+        }
+      }
+    }
+    this.setIncome(sourceId, Math.max(0, amount), options);
+  }
+
   removeIncome(sourceId: string): void {
     if (!this.incomes.delete(String(sourceId))) {
       throw new Error(`Unknown income source "${sourceId}".`);
@@ -1268,7 +1467,30 @@ export class FireEngine {
   }
 
   setTaxBrackets(bracketsArray: TaxBracket[]): void {
-    this.tax = { brackets: normalizeTaxBrackets(bracketsArray, 'setTaxBrackets') };
+    const normalized = normalizeTaxBrackets(bracketsArray, 'setTaxBrackets');
+    this.baseTaxBrackets = normalized;
+    this.tax = {
+      brackets: this.taxFilers === 1 ? normalized : scaleTaxBrackets(normalized, this.taxFilers),
+      filers: this.taxFilers,
+    };
+  }
+
+  setTaxFilers(count: number): void {
+    assertPositive(count, 'taxFilers');
+    this.taxFilers = count;
+    if (this.baseTaxBrackets) {
+      this.tax = {
+        ...(this.tax.preset ? { preset: this.tax.preset } : {}),
+        filers: count,
+        brackets: scaleTaxBrackets(this.baseTaxBrackets, count),
+      };
+    } else if (this.tax.brackets) {
+      this.baseTaxBrackets = this.tax.brackets;
+      this.tax = {
+        filers: count,
+        brackets: scaleTaxBrackets(this.baseTaxBrackets, count),
+      };
+    }
   }
 
   setFxRate(fromCurrency: string, toCurrency: string, newRate: number): void {
@@ -1304,6 +1526,97 @@ export class FireEngine {
     for (const account of this.accounts.values()) {
       if (!account.cashEquivalent) account.allocation = { ...normalized };
     }
+  }
+
+  once(key: string, conditionOrFn: boolean | (() => void), fn?: () => void): boolean {
+    const id = String(key ?? '').trim();
+    if (!id) throw new Error('once(key, ...) requires a non-empty key.');
+    const condition = typeof conditionOrFn === 'function' ? true : Boolean(conditionOrFn);
+    const callback = typeof conditionOrFn === 'function' ? conditionOrFn : fn;
+    if (!condition || this.onceKeys.has(id)) return false;
+    this.onceKeys.add(id);
+    if (callback) callback();
+    return true;
+  }
+
+  sweepSurplus(fromAccount: string, buffer: number, targets: SweepTarget[]): SweepSurplusResult {
+    const from = this.requireAccount(String(fromAccount));
+    assertNonNegative(buffer, 'buffer');
+    if (!Array.isArray(targets)) throw new Error('targets must be an array.');
+    let excess = Math.max(0, from.balance - buffer);
+    let swept = 0;
+    const byAccount: Record<string, number> = {};
+
+    for (const rawTarget of targets) {
+      const target = typeof rawTarget === 'string' ? { account: rawTarget } : rawTarget;
+      const dest = this.requireAccount(String(target.account));
+      if (dest.id === from.id) continue;
+      let room = Infinity;
+      if (target.maxAnnual !== undefined) {
+        assertNonNegative(target.maxAnnual, 'maxAnnual');
+        if (target.carryforwardKey) {
+          const cfKey = String(target.carryforwardKey);
+          const lastUpdated = this.carryforwardUpdatedStep.get(cfKey);
+          let availableRoom = this.carryforwardRooms.get(cfKey) ?? 0;
+          if (lastUpdated !== this.stepIndex) {
+            availableRoom += target.maxAnnual;
+            this.carryforwardRooms.set(cfKey, availableRoom);
+            this.carryforwardUpdatedStep.set(cfKey, this.stepIndex);
+          }
+          room = availableRoom;
+        } else {
+          room = target.maxAnnual / this.cfg.periodsPerYear;
+        }
+      }
+      const move = Math.min(excess, room);
+      if (move > 1e-9) {
+        from.balance = Math.max(0, from.balance - move);
+        dest.balance += move;
+        excess -= move;
+        swept += move;
+        byAccount[dest.id] = (byAccount[dest.id] ?? 0) + move;
+        if (target.carryforwardKey && target.maxAnnual !== undefined) {
+          const cfKey = String(target.carryforwardKey);
+          const prev = this.carryforwardRooms.get(cfKey) ?? 0;
+          this.carryforwardRooms.set(cfKey, Math.max(0, prev - move));
+        }
+      }
+    }
+
+    return Object.freeze({
+      swept,
+      remaining: Math.max(0, excess),
+      byAccount: Object.freeze(byAccount),
+    });
+  }
+
+  retire(options?: RetireOptions): void {
+    const opts = readOptions(options, 'retire options');
+    const keepActive = readOptionBoolean(opts, 'keepActiveIncomes', false);
+    if (!keepActive) {
+      for (const [id, income] of [...this.incomes.entries()]) {
+        if (income.active) this.incomes.delete(id);
+      }
+    }
+    const phase = typeof opts.phase === 'string' && opts.phase.trim() ? opts.phase.trim() : 'retired';
+    this.setPhase(phase);
+    if (opts.allocation) {
+      this.setAllocation(opts.allocation as AllocationWeights);
+    }
+    const milestone =
+      typeof opts.milestone === 'string' && opts.milestone.trim() ? opts.milestone.trim() : 'Full FIRE';
+    const color = typeof opts.color === 'string' && opts.color.trim() ? opts.color.trim() : '#22c55e';
+    this.markMilestone(milestone, { color });
+    const shouldLog = readOptionBoolean(opts, 'log', true);
+    if (shouldLog) {
+      this.log(`Retired at age ${this.age.toFixed(0)} (liquid ${this.cfg.currency} ${Math.round(this.currentLiquidNetWorth()).toLocaleString()}).`, {
+        onlyOnRun: 0,
+      });
+    }
+  }
+
+  private currentLiquidNetWorth(): number {
+    return liquidNetWorthState(this.toSnapshotState());
   }
 
   markMilestone(label: string, options?: MarkMilestoneOptions): void {

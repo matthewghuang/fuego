@@ -18,11 +18,14 @@ import { crossRate } from './snapshot';
 import type {
   AllocationWeights,
   FireExpenseTargets,
+  LifeEventConfig,
+  LifeStageConfig,
   MarketAssumption,
   ParamDefinition,
   PaymentType,
   TaxBracket,
   TaxConfig,
+  TaxPreset,
   TaxTreatment,
   TimeStep,
 } from './types';
@@ -101,8 +104,9 @@ export interface ResolvedConfig {
   incomes: Record<string, NormalizedIncome>;
   expenseBuckets: Record<string, NormalizedExpense>;
   params: ParamDefinition[];
+  events: LifeEventConfig[];
+  stages: LifeStageConfig[];
 }
-
 const TAX_TREATMENTS: Record<string, true> = { taxable: true, tax_free: true, tax_deferred: true };
 const PAYMENT_TYPES: Record<string, true> = {
   amortizing: true,
@@ -184,19 +188,62 @@ export function normalizeTaxBrackets(input: unknown, label: string): TaxBracket[
   });
 }
 
+export const TAX_PRESET_BRACKETS: Record<TaxPreset, TaxBracket[]> = {
+  CA: [
+    { upTo: 16000, rate: 0.0 },
+    { upTo: 55000, rate: 0.2 },
+    { upTo: 110000, rate: 0.3 },
+    { upTo: 170000, rate: 0.38 },
+    { upTo: null, rate: 0.46 },
+  ],
+  US: [
+    { upTo: 15000, rate: 0.0 },
+    { upTo: 50000, rate: 0.12 },
+    { upTo: 105000, rate: 0.22 },
+    { upTo: 200000, rate: 0.24 },
+    { upTo: null, rate: 0.35 },
+  ],
+};
+
+export function scaleTaxBrackets(brackets: TaxBracket[], filers: number): TaxBracket[] {
+  const factor = Math.max(1, filers);
+  return brackets.map((bracket) => ({
+    upTo: bracket.upTo == null ? null : bracket.upTo * factor,
+    rate: bracket.rate,
+  }));
+}
+
 export function normalizeTaxConfig(raw: unknown): TaxConfig {
   if (raw === undefined) return { flatRate: DEFAULT_TAX_FLAT_RATE };
   if (!isRecord(raw)) throw new Error('config.tax must be an object.');
+  const filers = raw.filers === undefined ? 1 : Number(raw.filers);
+  if (!Number.isFinite(filers) || filers < 1) {
+    throw new Error('config.tax.filers must be >= 1.');
+  }
   if (raw.flatRate !== undefined) {
     assertUnitRate(raw.flatRate, 'config.tax.flatRate');
     return { flatRate: raw.flatRate };
   }
   if (raw.brackets !== undefined) {
-    return { brackets: normalizeTaxBrackets(raw.brackets, 'config.tax.brackets') };
+    const brackets = normalizeTaxBrackets(raw.brackets, 'config.tax.brackets');
+    return {
+      brackets: filers === 1 ? brackets : scaleTaxBrackets(brackets, filers),
+      filers,
+    };
+  }
+  if (raw.preset !== undefined) {
+    if (raw.preset !== 'CA' && raw.preset !== 'US') {
+      throw new Error('config.tax.preset must be "CA" or "US".');
+    }
+    const base = TAX_PRESET_BRACKETS[raw.preset];
+    return {
+      preset: raw.preset,
+      filers,
+      brackets: scaleTaxBrackets(base, filers),
+    };
   }
   return { flatRate: DEFAULT_TAX_FLAT_RATE };
 }
-
 export function normalizeAllocation(
   raw: unknown,
   market: Record<string, MarketAssumption>,
@@ -558,6 +605,9 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
   }
   fireExpenses.standard = standardAnnualExpenses;
 
+  const events = Array.isArray(cfg.events) ? (cfg.events as LifeEventConfig[]) : [];
+  const stages = Array.isArray(cfg.stages) ? (cfg.stages as LifeStageConfig[]) : [];
+
   return {
     startAge,
     endAge,
@@ -586,5 +636,7 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
     incomes,
     expenseBuckets,
     params,
+    events,
+    stages,
   };
 }

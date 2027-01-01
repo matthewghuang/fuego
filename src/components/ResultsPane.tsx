@@ -21,12 +21,14 @@ import {
   LayersIcon,
   PinIcon,
   PlayIcon,
+  SparklesIcon,
   TableIcon,
   TargetIcon,
   XIcon,
 } from './Icons';
 import { KpiCards, StickyKpiRibbon } from './KpiCards';
 import { LedgerTable } from './LedgerTable';
+import { LifeSwimlanes } from './LifeSwimlanes';
 import { MilestoneRoadmap } from './MilestoneRoadmap';
 import { MonteCarloChart } from './MonteCarloChart';
 import { NetWorthChart } from './NetWorthChart';
@@ -71,8 +73,9 @@ interface ResultsPaneProps {
   onJumpToError: (line: number, column?: number) => void;
   onExportCsv: () => void;
   onRun: () => void;
+  onOpenGoalSeek?: () => void;
+  onInsertEventSnippet?: (snippet: string) => void;
 }
-
 const PATH_ORDER: RepresentativePathKey[] = ['p50', 'deterministic', 'p10', 'p90', 'run0'];
 
 function formatLocation(error: ScriptErrorInfo): string | null {
@@ -110,11 +113,11 @@ export function ResultsPane({
   onJumpToError,
   onExportCsv,
   onRun,
+  onOpenGoalSeek,
+  onInsertEventSnippet,
 }: ResultsPaneProps) {
   const [pathKey, setPathKey] = useState<RepresentativePathKey>('p50');
-
   const location = error ? formatLocation(error) : null;
-
   const repPaths = result?.monteCarlo?.representativePaths;
   const availablePaths = useMemo(() => {
     if (!repPaths) return [];
@@ -215,11 +218,40 @@ export function ResultsPane({
             </button>
           </div>
 
+          {baseline && activeSummary ? (
+            (() => {
+              const activeFire = activeSummary.fireAges.full;
+              const baseFire = baseline.summary.fireAges.full;
+              if (activeFire !== null && baseFire !== null && activeFire !== baseFire) {
+                const diff = activeFire - baseFire;
+                return (
+                  <span
+                    className={diff < 0 ? 'whatif-delta-pill positive' : 'whatif-delta-pill negative'}
+                    title="Full FIRE age vs. pinned baseline"
+                  >
+                    FIRE {Math.round(baseFire)} → {Math.round(activeFire)} ({diff > 0 ? `+${Math.round(diff)}` : Math.round(diff)} yrs)
+                  </span>
+                );
+              }
+              return null;
+            })()
+          ) : null}
+
+          {onOpenGoalSeek && result && paramDefinitions.length > 0 ? (
+            <button
+              type="button"
+              className="ghost-button compact-button"
+              onClick={onOpenGoalSeek}
+              title="Solve parameter values to hit a target Full FIRE age"
+            >
+              <SparklesIcon size={13} />
+              Goal-Seek
+            </button>
+          ) : null}
           {baseline ? (
             <button
               type="button"
               className="pin-pill active"
-              onClick={onUnpinBaseline}
               title={`Comparing against "${baseline.label}". Click to unpin.`}
             >
               <PinIcon size={13} />
@@ -470,11 +502,16 @@ export function ResultsPane({
                   baselineSummary={baseline?.summary}
                   baselineSteps={baseline?.steps}
                 />
+                <LifeSwimlanes
+                  steps={activeSteps}
+                  inspectedStepIndex={inspectorOpen ? safeScrubIndex : null}
+                  onSelectStep={(idx) => onScrub(idx, true)}
+                  onInsertEventSnippet={onInsertEventSnippet}
+                />
                 <NetWorthChart
                   steps={activeSteps}
                   currency={currency}
                   basis={basis}
-                  baselineSteps={baseline?.steps}
                   baselineLabel={baseline?.label}
                   selectedStepIndex={safeScrubIndex}
                   onSelectStep={(idx) => onScrub(idx, true)}
