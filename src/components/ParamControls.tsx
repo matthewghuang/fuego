@@ -42,6 +42,7 @@ interface NumericFieldProps {
 function NumericField({ definition, value, onChange }: NumericFieldProps) {
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState('');
+  const [dirty, setDirty] = useState(false);
   const id = `param-${definition.id}`;
   const isPercent = definition.type === 'percent';
   const isCurrency = definition.type === 'currency';
@@ -66,29 +67,36 @@ function NumericField({ definition, value, onChange }: NumericFieldProps) {
 
   const handleFocus = () => {
     setEditing(true);
+    setDirty(false);
     setText(editable);
   };
 
-  const commitText = (raw: string) => {
+  const commitText = (raw: string, allowClamp: boolean) => {
     const cleaned = raw.replace(/,/g, '').trim();
     if (cleaned.length === 0) return;
     const parsed = Number(cleaned);
     if (!Number.isFinite(parsed)) return;
     const rate = isPercent ? parsed / 100 : parsed;
-    onChange(clampNumber(rate, definition.min, definition.max));
+    const clamped = clampNumber(rate, definition.min, definition.max);
+    // While actively typing, don't commit out-of-range partial numbers (e.g. "9" on min 50000);
+    // wait for blur or Enter to clamp.
+    if (!allowClamp && Math.abs(clamped - rate) > 1e-9) return;
+    if (Math.abs(clamped - value) < 1e-9) return;
+    onChange(clamped);
   };
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
     const raw = event.target.value;
     setText(raw);
-    commitText(raw);
+    setDirty(true);
+    commitText(raw, false);
   };
 
   const handleBlur = () => {
     setEditing(false);
-    if (text.trim().length > 0) commitText(text);
+    if (dirty && text.trim().length > 0) commitText(text, true);
+    setDirty(false);
   };
-
   return (
     <div className="numeric-field">
       <input

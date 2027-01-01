@@ -142,24 +142,29 @@ export function ResultsPane({
 
   return (
     <div className="results-inner">
+      <div
+        className={running ? 'results-progress-bar active' : 'results-progress-bar'}
+        aria-hidden="true"
+      />
       <header className="results-toolbar">
         <div className="results-title-group">
           <h1 className="results-title">Projection</h1>
-          {result && lastRunInfo ? (
-            <span className="run-meta">
-              {lastRunInfo.runs === 1
-                ? 'Deterministic'
-                : `${lastRunInfo.runs.toLocaleString()} MC runs`}{' '}
-              · {formatDuration(lastRunInfo.elapsedMs)}
-              {activeSteps.length > 0 ? ` · ${activeSteps.length} yrs` : ''}
-            </span>
-          ) : null}
-          {running ? (
-            <span className="running-pill" role="status">
-              <span className="pulse-dot" aria-hidden="true" />
-              Running · {formatDuration(elapsedMs)}
-            </span>
-          ) : null}
+          <span className="run-meta" role={running ? 'status' : undefined}>
+            {running ? (
+              <>
+                <span className="pulse-dot" aria-hidden="true" />
+                Running · {formatDuration(elapsedMs)}
+              </>
+            ) : result && lastRunInfo ? (
+              <>
+                {lastRunInfo.runs === 1
+                  ? 'Deterministic'
+                  : `${lastRunInfo.runs.toLocaleString()} MC runs`}{' '}
+                · {formatDuration(lastRunInfo.elapsedMs)}
+                {activeSteps.length > 0 ? ` · ${activeSteps.length} yrs` : ''}
+              </>
+            ) : null}
+          </span>
           {stale && !running ? (
             <button
               type="button"
@@ -171,7 +176,6 @@ export function ResultsPane({
             </button>
           ) : null}
         </div>
-
         <div className="results-toolbar-actions">
           <div className="segmented" role="group" aria-label="Dollar display basis">
             <button

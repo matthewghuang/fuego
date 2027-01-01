@@ -314,27 +314,27 @@ export function EditorPane({
       <p className="preset-description">{presetDescription}</p>
 
       <div className="run-bar">
-        <button
-          type="button"
-          className="run-button"
-          onClick={onRun}
-          disabled={running}
-          title="Run scenario (Cmd/Ctrl + Enter)"
-        >
-          <PlayIcon size={14} />
-          Run
-        </button>
         {running ? (
           <button
             type="button"
-            className="cancel-button"
+            className="cancel-button run-action-slot"
             onClick={onCancel}
             title="Terminate the running Web Worker"
           >
             <StopIcon size={13} />
-            Cancel
+            <span>Stop</span>
           </button>
-        ) : null}
+        ) : (
+          <button
+            type="button"
+            className="run-button run-action-slot"
+            onClick={onRun}
+            title="Run scenario (Cmd/Ctrl + Enter)"
+          >
+            <PlayIcon size={14} />
+            <span>Run</span>
+          </button>
+        )}
 
         <div className="segmented" role="group" aria-label="Simulation runs">
           {RUN_OPTIONS.map((option) => (
@@ -374,10 +374,7 @@ export function EditorPane({
           />
           <span>s</span>
         </label>
-
-        {running ? <span className="elapsed-pill">{formatDuration(elapsedMs)}</span> : null}
       </div>
-
       {!exploreMode ? (
         <div className="left-pane-tabs" role="tablist" aria-label="Editor or controls view">
           <button

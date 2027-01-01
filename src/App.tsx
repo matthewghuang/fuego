@@ -459,7 +459,6 @@ export function App() {
     setCode(nextCode);
     setError(null);
     setSensitivity(null);
-
     if (presetIdRef.current === CUSTOM_BUFFER_ID) {
       const stored = loadParamValues(paramStorageKey(nextCode, CUSTOM_BUFFER_ID));
       paramValuesRef.current = stored;
@@ -573,12 +572,21 @@ export function App() {
   }
 
   function handleParamChange(id: string, value: ParamValue) {
+    const current = paramValuesRef.current[id];
+    if (Object.is(current, value)) return;
+    if (
+      typeof current === 'number' &&
+      typeof value === 'number' &&
+      Math.abs(current - value) < 1e-9
+    ) {
+      return;
+    }
     const next = { ...paramValuesRef.current, [id]: value };
     paramValuesRef.current = next;
     setParamValues(next);
     saveParamValues(paramStorageKey(codeRef.current, presetIdRef.current), next);
     setError(null);
-    scheduleAutoRun(200);
+    scheduleAutoRun(260);
   }
 
   function handleParamReset() {
