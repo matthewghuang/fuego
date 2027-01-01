@@ -1,10 +1,12 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
+import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import {
   EditorPane,
   type EditorJumpTarget,
@@ -15,10 +17,15 @@ import {
   FlameIcon,
   MoonIcon,
   PanelLeftIcon,
+  SearchIcon,
   ShareIcon,
   SunIcon,
 } from './components/Icons';
-import { ResultsPane, type PinnedBaseline } from './components/ResultsPane';
+import {
+  ResultsPane,
+  type PinnedBaseline,
+  type ResultsTab,
+} from './components/ResultsPane';
 import { ScenarioModal } from './components/ScenarioModal';
 import type {
   ParamDefinition,
@@ -33,6 +40,9 @@ import type {
 } from './engine/types';
 import { exportStepsToCsv } from './lib/csv';
 import { downloadText } from './lib/download';
+import { formatAge } from './lib/format';
+import { extractTimelineMilestones } from './lib/insights';
+import type { DisplayBasis } from './lib/money';
 import { buildShareUrl, decodeSharedScenario } from './lib/share';
 import {
   clearParamValues,
@@ -150,16 +160,20 @@ export function App() {
 
   // Studio UX state
   const [leftTab, setLeftTab] = useState<LeftPaneTab>('controls');
+  const [resultsTab, setResultsTab] = useState<ResultsTab>('overview');
+  const [displayBasis, setDisplayBasis] = useState<DisplayBasis>('real');
+  const [scrubIndex, setScrubIndex] = useState(0);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [exploreMode, setExploreMode] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<'library' | 'wizard'>('library');
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [baseline, setBaseline] = useState<PinnedBaseline | null>(null);
   const [sensitivity, setSensitivity] = useState<SensitivityResult | null>(null);
   const [sensitivityRunning, setSensitivityRunning] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<EditorJumpTarget | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [shareCopied, setShareCopied] = useState(false);
-
   const codeRef = useRef(code);
   const paramValuesRef = useRef(paramValues);
   const runsRef = useRef(runs);
@@ -873,6 +887,229 @@ export function App() {
     ...paramValues,
   };
 
+  // Global Cmd+K / Ctrl+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleScrub = (index: number, openInspector?: boolean) => {
+    setScrubIndex(index);
+    if (openInspector !== undefined) setInspectorOpen(openInspector);
+  };
+
+  const commandItems = useMemo<CommandItem[]>(() => {
+    const items: CommandItem[] = [
+      {
+        id: 'act-run',
+        group: 'Actions',
+        title: 'Run simulation now',
+        subtitle: `${runs === 1 ? 'Single deterministic run' : `${runs.toLocaleString()} Monte Carlo runs`}`,
+        shortcut: '⌘↵',
+        run: () => executeRun(),
+      },
+      {
+        id: 'act-wizard',
+        group: 'Actions',
+        title: 'Open Quick Start Wizard',
+        subtitle: 'Generate a personalized FIRE scenario from simple inputs',
+        run: () => {
+          setModalTab('wizard');
+          setModalOpen(true);
+        },
+      },
+      {
+        id: 'act-scenarios',
+        group: 'Actions',
+        title: 'Browse & switch scenarios',
+        subtitle: 'Open built-in templates and saved scenarios',
+        run: () => {
+          setModalTab('library');
+          setModalOpen(true);
+        },
+      },
+      {
+        id: 'act-pin',
+        group: 'Actions',
+        title: baseline ? `Unpin baseline (${baseline.label})` : 'Pin current run as baseline',
+        subtitle: 'Compare active run against a baseline with deltas and ghost curve',
+        run: () => {
+          if (baseline) {
+            setBaseline(null);
+          } else if (result && result.steps.length > 0) {
+            handlePinBaseline(result.steps, result.summary);
+          }
+        },
+      },
+      {
+        id: 'act-sensitivity',
+        group: 'Actions',
+        title: 'Run Sensitivity Sweep (“What moves the needle?”)',
+        subtitle: 'Rank active controls in a tornado chart',
+        run: () => {
+          setResultsTab('sensitivity');
+          handleRunSensitivity();
+        },
+      },
+      {
+        id: 'act-basis',
+        group: 'Actions',
+        title:
+          displayBasis === 'real'
+            ? 'Switch to Future Nominal $'
+            : "Switch to Today's Real $",
+        subtitle: 'Toggle inflation-adjusted vs. nominal dollar display',
+        run: () => setDisplayBasis((b) => (b === 'real' ? 'nominal' : 'real')),
+      },
+      {
+        id: 'act-mode',
+        group: 'Actions',
+        title: exploreMode ? 'Switch to Studio Mode (show Code)' : 'Switch to Explore Mode (hide Code)',
+        subtitle: 'Toggle between full IDE studio and sliders-only exploration',
+        run: () => {
+          setExploreMode((m) => {
+            if (!m) setLeftTab('controls');
+            return !m;
+          });
+        },
+      },
+      {
+        id: 'act-theme',
+        group: 'Actions',
+        title: `Switch to ${settings.theme === 'dark' ? 'Light' : 'Dark'} theme`,
+        run: () => toggleTheme(),
+      },
+      {
+        id: 'act-share',
+        group: 'Actions',
+        title: 'Copy shareable URL (#s=…)',
+        subtitle: 'Self-contained gzip link with script & parameter values',
+        run: () => {
+          void handleShareLink();
+        },
+      },
+      {
+        id: 'act-mc-1',
+        group: 'Actions',
+        title: 'Run 1 deterministic path',
+        run: () => handleRunsChange(1),
+      },
+      {
+        id: 'act-mc-100',
+        group: 'Actions',
+        title: 'Run 100 Monte Carlo paths',
+        run: () => handleRunsChange(100),
+      },
+      {
+        id: 'act-mc-1000',
+        group: 'Actions',
+        title: 'Run 1,000 Monte Carlo paths',
+        run: () => handleRunsChange(1000),
+      },
+      {
+        id: 'act-export-csv',
+        group: 'Actions',
+        title: 'Export time series as CSV',
+        run: () => handleExportCsv(),
+      },
+      {
+        id: 'act-export-json',
+        group: 'Actions',
+        title: 'Export full scenario bundle (.json)',
+        run: () => handleExportJson(),
+      },
+      {
+        id: 'view-overview',
+        group: 'Views',
+        title: 'View: Overview',
+        subtitle: 'Insights, milestones, KPIs, Net Worth & Monte Carlo',
+        run: () => setResultsTab('overview'),
+      },
+      {
+        id: 'view-cashflow',
+        group: 'Views',
+        title: 'View: Cash Flow Breakdown',
+        run: () => setResultsTab('cashflow'),
+      },
+      {
+        id: 'view-accounts',
+        group: 'Views',
+        title: 'View: Asset & Tax-Bucket Composition',
+        run: () => setResultsTab('accounts'),
+      },
+      {
+        id: 'view-sensitivity',
+        group: 'Views',
+        title: 'View: Sensitivity Tornado Chart',
+        run: () => setResultsTab('sensitivity'),
+      },
+      {
+        id: 'view-ledger',
+        group: 'Views',
+        title: 'View: Year-by-Year Ledger Table',
+        run: () => setResultsTab('ledger'),
+      },
+      {
+        id: 'view-log',
+        group: 'Views',
+        title: 'View: Timeline & Milestone Log',
+        run: () => setResultsTab('log'),
+      },
+      {
+        id: 'view-code',
+        group: 'Views',
+        title: 'Left Pane: Code Editor (Monaco)',
+        run: () => {
+          setExploreMode(false);
+          setLeftTab('code');
+        },
+      },
+      {
+        id: 'view-controls',
+        group: 'Views',
+        title: 'Left Pane: Scenario Controls',
+        run: () => setLeftTab('controls'),
+      },
+      ...PRESETS.map((preset) => ({
+        id: `preset-${preset.id}`,
+        group: 'Scenarios' as const,
+        title: preset.name,
+        subtitle: preset.tags.join(' · '),
+        run: () => handleSelectPreset(preset.id),
+      })),
+      ...savedPresets.map((preset) => ({
+        id: `saved-${preset.id}`,
+        group: 'Scenarios' as const,
+        title: preset.name,
+        subtitle: 'Saved custom scenario',
+        run: () => handleSelectPreset(preset.id),
+      })),
+    ];
+
+    const repSteps = result?.monteCarlo?.representativePaths?.p50?.steps ?? result?.steps ?? [];
+    for (const ms of extractTimelineMilestones(repSteps)) {
+      items.push({
+        id: `ms-${ms.label}-${ms.year}`,
+        group: 'Milestones',
+        title: `Inspect: ${ms.label}`,
+        subtitle: `${ms.year} · Age ${formatAge(ms.age)} (${ms.phase})`,
+        run: () => {
+          setResultsTab('overview');
+          handleScrub(ms.stepIndex, true);
+        },
+      });
+    }
+
+    return items;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runs, baseline, displayBasis, exploreMode, settings.theme, savedPresets, result]);
+
   const effectiveLeftPct = exploreMode ? Math.min(34, leftPct) : leftPct;
 
   return (
@@ -888,6 +1125,17 @@ export function App() {
           </div>
         </div>
         <div className="header-actions">
+          <button
+            type="button"
+            className="cmdk-trigger"
+            onClick={() => setPaletteOpen(true)}
+            title="Open Command Palette (Cmd/Ctrl + K)"
+          >
+            <SearchIcon size={13} />
+            <span>Command…</span>
+            <kbd className="kbd-hint">⌘K</kbd>
+          </button>
+
           <div className="segmented header-mode-toggle" role="group" aria-label="Workspace mode">
             <button
               type="button"
@@ -910,7 +1158,6 @@ export function App() {
               Explore
             </button>
           </div>
-
           <button
             type="button"
             className="ghost-button compact-button"
@@ -1009,6 +1256,7 @@ export function App() {
 
         <section className="pane results-pane" aria-label="Simulation results">
           <ResultsPane
+            activeLabel={activePresetName}
             result={result}
             currency={currency}
             stale={stale}
@@ -1021,6 +1269,15 @@ export function App() {
                 : null
             }
             paramDefinitions={activeParamDefinitions}
+            activeTab={resultsTab}
+            onTabChange={setResultsTab}
+            basis={displayBasis}
+            onBasisChange={setDisplayBasis}
+            scrubIndex={scrubIndex}
+            inspectorOpen={inspectorOpen}
+            onScrub={handleScrub}
+            onToggleInspector={() => setInspectorOpen((open) => !open)}
+            onCloseInspector={() => setInspectorOpen(false)}
             baseline={baseline}
             onPinBaseline={handlePinBaseline}
             onUnpinBaseline={() => setBaseline(null)}
@@ -1033,7 +1290,6 @@ export function App() {
           />
         </section>
       </main>
-
       <ScenarioModal
         key={`${modalOpen}-${modalTab}`}
         open={modalOpen}
@@ -1052,6 +1308,12 @@ export function App() {
           setLeftTab('controls');
           showToast(`Generated "${name}"!`);
         }}
+      />
+
+      <CommandPalette
+        open={paletteOpen}
+        items={commandItems}
+        onClose={() => setPaletteOpen(false)}
       />
 
       {toast ? (

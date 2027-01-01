@@ -12,6 +12,7 @@ import { formatDuration } from '../lib/format';
 import type { DisplayBasis } from '../lib/money';
 import { AccountMixChart } from './AccountMixChart';
 import { CashFlowChart } from './CashFlowChart';
+import { ComparisonMatrix } from './ComparisonMatrix';
 import {
   ActivityIcon,
   AlertIcon,
@@ -26,10 +27,12 @@ import {
 } from './Icons';
 import { KpiCards, StickyKpiRibbon } from './KpiCards';
 import { LedgerTable } from './LedgerTable';
+import { MilestoneRoadmap } from './MilestoneRoadmap';
 import { MonteCarloChart } from './MonteCarloChart';
 import { NetWorthChart } from './NetWorthChart';
 import { SensitivityChart } from './SensitivityChart';
 import { TimelineLog } from './TimelineLog';
+import { TimelineScrubber } from './TimelineScrubber';
 import { YearInspector } from './YearInspector';
 
 export type ResultsTab = 'overview' | 'cashflow' | 'accounts' | 'sensitivity' | 'ledger' | 'log';
@@ -41,6 +44,7 @@ export interface PinnedBaseline {
 }
 
 interface ResultsPaneProps {
+  activeLabel: string;
   result: SimulationResult | null;
   currency: string;
   stale: boolean;
@@ -49,6 +53,15 @@ interface ResultsPaneProps {
   elapsedMs: number;
   lastRunInfo: { runs: number; elapsedMs: number; ranAt: string } | null;
   paramDefinitions: ParamDefinition[];
+  activeTab: ResultsTab;
+  onTabChange: (tab: ResultsTab) => void;
+  basis: DisplayBasis;
+  onBasisChange: (basis: DisplayBasis) => void;
+  scrubIndex: number;
+  inspectorOpen: boolean;
+  onScrub: (index: number, openInspector?: boolean) => void;
+  onToggleInspector: () => void;
+  onCloseInspector: () => void;
   baseline: PinnedBaseline | null;
   onPinBaseline: (steps: SimStep[], summary: SimulationSummary) => void;
   onUnpinBaseline: () => void;
@@ -70,6 +83,7 @@ function formatLocation(error: ScriptErrorInfo): string | null {
 }
 
 export function ResultsPane({
+  activeLabel,
   result,
   currency,
   stale,
@@ -78,6 +92,15 @@ export function ResultsPane({
   elapsedMs,
   lastRunInfo,
   paramDefinitions,
+  activeTab,
+  onTabChange,
+  basis,
+  onBasisChange,
+  scrubIndex,
+  inspectorOpen,
+  onScrub,
+  onToggleInspector,
+  onCloseInspector,
   baseline,
   onPinBaseline,
   onUnpinBaseline,
@@ -88,10 +111,7 @@ export function ResultsPane({
   onExportCsv,
   onRun,
 }: ResultsPaneProps) {
-  const [activeTab, setActiveTab] = useState<ResultsTab>('overview');
-  const [basis, setBasis] = useState<DisplayBasis>('real');
   const [pathKey, setPathKey] = useState<RepresentativePathKey>('p50');
-  const [selectedStepIndex, setSelectedStepIndex] = useState<number | null>(null);
 
   const location = error ? formatLocation(error) : null;
 
@@ -126,10 +146,8 @@ export function ResultsPane({
     };
   }, [result, repPaths, pathKey]);
 
-  const clampedStepIndex =
-    selectedStepIndex !== null && selectedStepIndex >= 0 && selectedStepIndex < activeSteps.length
-      ? selectedStepIndex
-      : null;
+  const safeScrubIndex =
+    activeSteps.length > 0 ? Math.min(activeSteps.length - 1, Math.max(0, scrubIndex)) : 0;
 
   const totalEventsCount = useMemo(
     () =>
@@ -176,12 +194,13 @@ export function ResultsPane({
             </button>
           ) : null}
         </div>
+
         <div className="results-toolbar-actions">
           <div className="segmented" role="group" aria-label="Dollar display basis">
             <button
               type="button"
               className={basis === 'real' ? 'segmented-btn active' : 'segmented-btn'}
-              onClick={() => setBasis('real')}
+              onClick={() => onBasisChange('real')}
               title="Display values in today's inflation-adjusted purchasing power"
             >
               Today&apos;s $
@@ -189,7 +208,7 @@ export function ResultsPane({
             <button
               type="button"
               className={basis === 'nominal' ? 'segmented-btn active' : 'segmented-btn'}
-              onClick={() => setBasis('nominal')}
+              onClick={() => onBasisChange('nominal')}
               title="Display values in future inflated nominal dollars"
             >
               Future $
@@ -313,7 +332,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'overview'}
                   className={activeTab === 'overview' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('overview')}
+                  onClick={() => onTabChange('overview')}
                 >
                   <TargetIcon size={13} />
                   Overview
@@ -323,7 +342,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'cashflow'}
                   className={activeTab === 'cashflow' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('cashflow')}
+                  onClick={() => onTabChange('cashflow')}
                 >
                   Cash Flow
                 </button>
@@ -332,7 +351,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'accounts'}
                   className={activeTab === 'accounts' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('accounts')}
+                  onClick={() => onTabChange('accounts')}
                 >
                   <LayersIcon size={13} />
                   Accounts
@@ -342,7 +361,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'sensitivity'}
                   className={activeTab === 'sensitivity' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('sensitivity')}
+                  onClick={() => onTabChange('sensitivity')}
                 >
                   <ActivityIcon size={13} />
                   Sensitivity
@@ -352,7 +371,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'ledger'}
                   className={activeTab === 'ledger' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('ledger')}
+                  onClick={() => onTabChange('ledger')}
                 >
                   <TableIcon size={13} />
                   Ledger
@@ -362,7 +381,7 @@ export function ResultsPane({
                   role="tab"
                   aria-selected={activeTab === 'log'}
                   className={activeTab === 'log' ? 'results-tab active' : 'results-tab'}
-                  onClick={() => setActiveTab('log')}
+                  onClick={() => onTabChange('log')}
                 >
                   <FlagIcon size={13} />
                   Log ({totalEventsCount})
@@ -377,7 +396,7 @@ export function ResultsPane({
                       key={item.key}
                       type="button"
                       className={
-                        (activePathLabel === item.label ? 'mc-path-pill active' : 'mc-path-pill')
+                        activePathLabel === item.label ? 'mc-path-pill active' : 'mc-path-pill'
                       }
                       onClick={() => setPathKey(item.key)}
                       title={
@@ -395,19 +414,54 @@ export function ResultsPane({
           </div>
 
           <div className={stale ? 'results-content results-stale' : 'results-content'}>
-            {clampedStepIndex !== null ? (
-              <YearInspector
+            {(activeTab === 'overview' || activeTab === 'cashflow' || activeTab === 'accounts') &&
+            activeSteps.length > 1 ? (
+              <TimelineScrubber
                 steps={activeSteps}
-                stepIndex={clampedStepIndex}
+                scrubIndex={safeScrubIndex}
+                inspectorOpen={inspectorOpen}
                 currency={currency}
                 basis={basis}
-                onSelectStep={setSelectedStepIndex}
-                onClose={() => setSelectedStepIndex(null)}
+                onScrub={(idx) => onScrub(idx)}
+                onToggleInspector={onToggleInspector}
+              />
+            ) : null}
+
+            {inspectorOpen ? (
+              <YearInspector
+                steps={activeSteps}
+                stepIndex={safeScrubIndex}
+                currency={currency}
+                basis={basis}
+                onSelectStep={(idx) => onScrub(idx, true)}
+                onClose={onCloseInspector}
               />
             ) : null}
 
             {activeTab === 'overview' ? (
               <>
+                <MilestoneRoadmap
+                  steps={activeSteps}
+                  summary={activeSummary}
+                  monteCarlo={result.monteCarlo}
+                  currency={currency}
+                  basis={basis}
+                  selectedStepIndex={inspectorOpen ? safeScrubIndex : null}
+                  onJumpToStep={(idx, open) => onScrub(idx, open)}
+                />
+                {baseline ? (
+                  <ComparisonMatrix
+                    activeLabel={activeLabel}
+                    activeSummary={activeSummary}
+                    activeSteps={activeSteps}
+                    baselineLabel={baseline.label}
+                    baselineSummary={baseline.summary}
+                    baselineSteps={baseline.steps}
+                    currency={currency}
+                    basis={basis}
+                    onUnpin={onUnpinBaseline}
+                  />
+                ) : null}
                 <KpiCards
                   summary={activeSummary}
                   steps={activeSteps}
@@ -422,8 +476,8 @@ export function ResultsPane({
                   basis={basis}
                   baselineSteps={baseline?.steps}
                   baselineLabel={baseline?.label}
-                  selectedStepIndex={clampedStepIndex}
-                  onSelectStep={setSelectedStepIndex}
+                  selectedStepIndex={safeScrubIndex}
+                  onSelectStep={(idx) => onScrub(idx, true)}
                 />
                 {result.monteCarlo ? (
                   <MonteCarloChart
@@ -431,14 +485,14 @@ export function ResultsPane({
                     steps={activeSteps}
                     currency={currency}
                     basis={basis}
-                    onSelectStep={setSelectedStepIndex}
+                    onSelectStep={(idx) => onScrub(idx, true)}
                   />
                 ) : null}
                 <CashFlowChart
                   steps={activeSteps}
                   currency={currency}
                   basis={basis}
-                  onSelectStep={setSelectedStepIndex}
+                  onSelectStep={(idx) => onScrub(idx, true)}
                 />
                 {!result.monteCarlo ? (
                   <section className="mc-hint" aria-label="Monte Carlo hint">
@@ -463,7 +517,7 @@ export function ResultsPane({
                 steps={activeSteps}
                 currency={currency}
                 basis={basis}
-                onSelectStep={setSelectedStepIndex}
+                onSelectStep={(idx) => onScrub(idx, true)}
               />
             ) : null}
 
@@ -473,8 +527,8 @@ export function ResultsPane({
                 accountMeta={result.accountMeta}
                 currency={currency}
                 basis={basis}
-                selectedStepIndex={clampedStepIndex}
-                onSelectStep={setSelectedStepIndex}
+                selectedStepIndex={safeScrubIndex}
+                onSelectStep={(idx) => onScrub(idx, true)}
               />
             ) : null}
 
@@ -493,8 +547,8 @@ export function ResultsPane({
                 steps={activeSteps}
                 currency={currency}
                 basis={basis}
-                selectedStepIndex={clampedStepIndex}
-                onSelectStep={setSelectedStepIndex}
+                selectedStepIndex={inspectorOpen ? safeScrubIndex : null}
+                onSelectStep={(idx) => onScrub(idx, true)}
               />
             ) : null}
 

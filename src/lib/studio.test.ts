@@ -2,10 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { runScenario, runScenarioSensitivity } from '../engine/runner';
 import { coastBaristaFullCode } from '../scripting/presets/coastBaristaFull';
 import { mexicoPropertyCode } from '../scripting/presets/mexicoProperty';
+import { buildScenarioInsights, extractTimelineMilestones } from './insights';
 import { computeYearWaterfall, scaleStepForDisplay } from './money';
 import { decodeSharedScenario, encodeSharedScenario } from './share';
 import { DEFAULT_WIZARD_INPUTS, generateWizardScript } from './wizard';
-
 describe('Studio UX Engine & Utilities', () => {
   it('captures deterministic, P10, P50, P90, and run0 representative paths in Monte Carlo mode', () => {
     const result = runScenario(coastBaristaFullCode, { runs: 25, seed: 42 });
@@ -89,5 +89,23 @@ describe('Studio UX Engine & Utilities', () => {
     expect(result.steps.length).toBeGreaterThan(40);
     expect(result.paramDefinitions.length).toBeGreaterThanOrEqual(6);
     expect(result.summary.endingNetWorth).toBeGreaterThan(0);
+  });
+
+  it('extracts milestones and synthesizes plain-English scenario insights', () => {
+    const result = runScenario(coastBaristaFullCode, { runs: 25, seed: 42 });
+    const p50 = result.monteCarlo!.representativePaths!.p50!;
+    const milestones = extractTimelineMilestones(p50.steps);
+    expect(milestones.length).toBeGreaterThanOrEqual(2);
+    expect(milestones.some((m) => m.label.toLowerCase().includes('coast'))).toBe(true);
+
+    const insights = buildScenarioInsights({
+      steps: p50.steps,
+      summary: p50.summary,
+      monteCarlo: result.monteCarlo,
+      currency: result.currency,
+      basis: 'real',
+    });
+    expect(insights.length).toBeGreaterThanOrEqual(2);
+    expect(insights.some((item) => item.id === 'mc-resilience')).toBe(true);
   });
 });
