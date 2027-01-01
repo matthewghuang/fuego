@@ -17,9 +17,9 @@ import { normalizeParamDefinitions } from './params';
 import { crossRate } from './snapshot';
 import type {
   AllocationWeights,
+  AutoFireConfig,
   FireExpenseTargets,
   IncomeKeyframe,
-  LifeEventConfig,
   LifeStageConfig,
   MarketAssumption,
   ParamDefinition,
@@ -58,6 +58,9 @@ export interface NormalizedDebt {
   currency: string;
   paymentType: PaymentType;
   minimumPayment?: number;
+  annualPayment?: number;
+  startYear?: number;
+  startAge?: number;
   nominal: boolean;
   shortTerm: boolean;
 }
@@ -113,6 +116,7 @@ export interface ResolvedConfig {
   params: ParamDefinition[];
   events: LifeEventConfig[];
   stages: LifeStageConfig[];
+  autoFire?: AutoFireConfig;
 }
 const TAX_TREATMENTS: Record<string, true> = { taxable: true, tax_free: true, tax_deferred: true };
 const PAYMENT_TYPES: Record<string, true> = {
@@ -520,6 +524,9 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
         currency: debtCurrency,
         paymentType,
         minimumPayment,
+        ...(typeof raw.annualPayment === 'number' ? { annualPayment: raw.annualPayment } : {}),
+        ...(typeof raw.startYear === 'number' ? { startYear: raw.startYear } : {}),
+        ...(typeof raw.startAge === 'number' ? { startAge: raw.startAge } : {}),
         nominal: readOptionalBoolean(raw.nominal, `config.debts[${index}].nominal`, false),
         shortTerm: readOptionalBoolean(raw.shortTerm, `config.debts[${index}].shortTerm`, false),
       });
@@ -652,5 +659,6 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
     params,
     events,
     stages,
+    ...(cfg.autoFire ? { autoFire: cfg.autoFire === true ? {} : (cfg.autoFire as AutoFireConfig) } : {}),
   };
 }

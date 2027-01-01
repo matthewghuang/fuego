@@ -112,6 +112,12 @@ export interface DebtConfig {
   paymentType?: PaymentType;
   /** Optional extra/minimum payment per period in debt currency, in the same real/nominal basis. */
   minimumPayment?: number;
+  /** Optional annual payment amount paid from cashAccount once startYear/startAge is reached. */
+  annualPayment?: number;
+  /** Optional calendar year to begin annualPayment. */
+  startYear?: number;
+  /** Optional age to begin annualPayment. */
+  startAge?: number;
   /** When true, annualRate and payments are nominal (for example, a fixed-rate mortgage). */
   nominal?: boolean;
   /** Short-term debts are subtracted from liquid net worth. */
@@ -184,8 +190,24 @@ export interface FireConfig {
   events?: LifeEventConfig[];
   /** Declarative life-stage expense/income overrides active over age/year windows. */
   stages?: LifeStageConfig[];
+  /** Zero-hook FIRE automation: auto-retire, auto-coast milestone, and auto-sweep surplus. */
+  autoFire?: boolean | AutoFireConfig;
 }
 
+export interface AutoFireConfig {
+  /** Emergency cash buffer kept in cashAccount before sweeping surplus. Default: 0. */
+  buffer?: number;
+  /** Tax margin added to stageFireTarget (e.g. 0.08 for 8%). Default: 0. */
+  taxMargin?: number;
+  /** Target allocation once retired. */
+  retiredAllocation?: AllocationWeights;
+  /** Target accounts (or dynamic function returning targets) to sweep surplus into. */
+  sweep?: SweepTarget[] | ((sim: FireSim, params: Readonly<ParamValues>) => SweepTarget[]);
+  /** Earliest calendar year to allow Coast/Full FIRE retirement. */
+  minRetireYear?: number;
+  /** Earliest age to allow Coast/Full FIRE retirement. */
+  minRetireAge?: number;
+}
 export interface RunMeta {
   runIndex: number;
   totalRuns: number;

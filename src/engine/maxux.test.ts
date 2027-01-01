@@ -189,4 +189,51 @@ describe('100x/1000x Scripting API & MAX UX', () => {
     expect(extractAgeRangeFromLine('if (sim.age >= 28 && sim.age < 32)')).toEqual({ fromAge: 28, toAge: 32 });
     expect(extractAgeRangeFromLine('const x = 42;')).toBeNull();
   });
+
+  it('runs a zero-hook 4-member household scenario with config.autoFire and debt annualPayment', () => {
+    const script = `
+      const config = {
+        startAge: 23, endAge: 88, startYear: 2027, currency: "CAD", swr: 0.0375,
+        tax: { preset: "CA", filers: 1 },
+        accounts: [
+          { id: "chequing", balance: 6607, cashEquivalent: true }, { id: "cash", balance: 1200, cashEquivalent: true },
+          { id: "tfsa", balance: 23450, taxTreatment: "tax_free", accessibleAge: 18 },
+          { id: "rrsp", balance: 0, taxTreatment: "tax_deferred" }, { id: "taxable", balance: 0 }
+        ],
+        incomes: [
+          { id: "my_income", schedule: [{ year: 2027, amount: 20000 }, { year: 2028, amount: 60000, growthAfter: 0.005 }, { year: 2032, amount: 100000, growthAfter: 0.005 }] },
+          { id: "partner_income", amount: 80000, fromAge: 28, growth: 0.01 }
+        ],
+        expenseBuckets: [{ id: "rent", amount: 730 * 12 }, { id: "living", amount: 12000 }],
+        debts: [{ id: "student-loan", principal: 40654.44, annualRate: 0, remainingYears: 16, paymentType: "deferred_zero_interest", nominal: true, annualPayment: 2804, startYear: 2028 }],
+        cashAccount: "chequing", withdrawalOrder: ["taxable", "rrsp", "tfsa", "cash"],
+        stages: [
+          { id: "solo", fromAge: 23, toAge: 28, milestone: "Graduated", expenses: { rent: 730 * 12, living: 15000 } },
+          { id: "married", fromAge: 28, toAge: 32, expenses: { rent: 2400 * 12, living: 24000 } },
+          { id: "family", fromAge: 32, toAge: 52, milestone: "Kids arrive", expenses: { rent: 3500 * 12, living: 23000, kids: 15000 } },
+          { id: "emptyNest", fromAge: 52, expenses: { living: 45000, home_upkeep: 10000 } }
+        ],
+        events: [
+          { id: "combine", atAge: 28, milestone: "Combined finances", run: (sim, actions) => actions.setTaxFilers(2) },
+          { id: "inherit", atAge: 52, milestone: "Inherited home", run: (sim, actions) => actions.addAsset("inherited-home", 1000000, 0.015, { liquid: false }) }
+        ],
+        autoFire: {
+          buffer: 12000,
+          taxMargin: 0.08,
+          minRetireYear: 2028,
+          retiredAllocation: { equities: 0.75, bonds: 0.25 },
+          sweep: (sim) => [
+            { account: "tfsa", maxAnnual: sim.age >= 28 ? 14000 : 7000 },
+            { account: "rrsp", maxAnnual: sim.year >= 2028 ? Math.min(sim.age >= 28 ? 63120 : 31560, sim.income() * 0.18) : 0 },
+            { account: "taxable" }
+          ]
+        }
+      };
+    `;
+    const res = runScenario(script, { runs: 1, seed: 42 });
+    expect(res.steps.some((s) => s.phase === 'retired')).toBe(true);
+    expect(res.summary.debtFreeAge).toBe(38);
+    expect(res.steps.some((s) => s.milestones.some((m) => m.label === 'Full FIRE'))).toBe(true);
+    expect(res.steps.some((s) => s.milestones.some((m) => m.label === 'Loans paid off'))).toBe(true);
+  });
 });

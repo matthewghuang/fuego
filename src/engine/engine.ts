@@ -127,6 +127,9 @@ interface DebtState {
   balanceNative: number;
   remainingYears: number;
   minimumPayment?: number;
+  annualPayment?: number;
+  startYear?: number;
+  startAge?: number;
   scheduledPayment?: number;
   shortTerm: boolean;
 }
@@ -362,20 +365,21 @@ export class FireEngine {
       const isYearEnd = periods === 1 || step % periods === periods - 1;
       this.processDeclarativeIncomes();
       this.processDeclarativeStagesAndEvents(actions);
+      this.processAutoFireStart();
       if (isYearStart) this.callHook(script.onYearStart, actions);
       if (periods === 12) this.callHook(script.onMonthStart, actions);
       this.processIncome();
       this.serviceDebts();
       this.payExpenses();
       this.applyMarketGrowth();
-      // Inflation accrues over the step; end hooks observe the new price level.
       this.inflationFactor = Math.pow(1 + this.cfg.inflationRate, (step + 1) / periods);
 
       this.inEndHook = true;
       if (periods === 12) this.callHook(script.onMonthEnd, actions);
       if (isYearEnd) this.callHook(script.onYearEnd, actions);
+      this.processDeclarativeDebtPayments();
+      this.processAutoFireEnd();
       this.inEndHook = false;
-
       this.finalizeStep();
       this.currentStep = null;
     }
@@ -610,6 +614,73 @@ export class FireEngine {
     return (base + pvBridge) * (1 + taxMargin);
   }
 
+  private processAutoFireStart(): void {
+    const af = this.cfg.autoFire;
+    if (!af) return;
+    if (af.minRetireYear !== undefined && this.year < af.minRetireYear) return;
+    if (af.minRetireAge !== undefined && this.age + 1e-9 < af.minRetireAge) return;
+    if (this.currentPhase === 'retired') return;
+
+    const sim = createSimSnapshotFromState(this.toSnapshotState());
+    const netInvestable = sim.netLiquidWorth();
+    const target = this.resolveStageFireTarget({ taxMargin: af.taxMargin ?? 0 });
+
+    const yearsToRetire = Math.max(0, this.cfg.retirementAge - this.age);
+    const coastTarget = sim.coastFireNumber(this.cfg.standardAnnualExpenses, yearsToRetire, 0.05, this.cfg.swr);
+    this.once('__auto_coast', netInvestable >= coastTarget, () => {
+      this.markMilestone('Coast FIRE', { color: '#2dd4bf' });
+    });
+
+    this.once('__auto_retire', netInvestable >= target, () => {
+      this.retire({
+        ...(af.retiredAllocation ? { allocation: af.retiredAllocation } : {}),
+        milestone: 'Full FIRE',
+      });
+    });
+  }
+
+  private processDeclarativeDebtPayments(): void {
+    let hasAnyDebt = false;
+    let allPaid = true;
+    for (const debt of this.debts.values()) {
+      hasAnyDebt = true;
+      if (debt.balanceNative > 0.01 && debt.annualPayment !== undefined && debt.annualPayment > 0) {
+        const yearOk = debt.startYear === undefined || this.year >= debt.startYear;
+        const ageOk = debt.startAge === undefined || this.age + 1e-9 >= debt.startAge;
+        if (yearOk && ageOk) {
+          const stepPay = debt.annualPayment / this.cfg.periodsPerYear;
+          this.payDebt(debt.id, stepPay, this.cfg.cashAccount, { nominal: debt.nominal });
+        }
+      }
+      if (debt.balanceNative > 0.01) allPaid = false;
+    }
+    if (hasAnyDebt && allPaid) {
+      this.once('__auto_loans_paid', true, () => {
+        this.markMilestone('Loans paid off', { color: '#22c55e' });
+      });
+    }
+  }
+
+  private processAutoFireEnd(): void {
+    const af = this.cfg.autoFire;
+    if (!af) return;
+    const sim = createSimSnapshotFromState(this.toSnapshotState());
+    this.once('__auto_nw_pos', sim.netWorth() >= 0, () => {
+      this.markMilestone('Net worth > $0', { color: '#f59e0b' });
+    });
+    if (this.currentPhase === 'retired') return;
+    const buffer = af.buffer ?? 0;
+    const targets: SweepTarget[] =
+      typeof af.sweep === 'function'
+        ? af.sweep(sim, sim.params)
+        : af.sweep ??
+          [...this.accounts.values()]
+            .filter((a) => a.id !== this.cfg.cashAccount && !a.cashEquivalent)
+            .map((a) => a.id);
+    if (targets.length > 0) {
+      this.sweepSurplus(this.cfg.cashAccount, buffer, targets);
+    }
+  }
   resolveGuardrail(options?: GuardrailOptions): number {
     const key = options?.key ?? 'default';
     const trigger = options?.trigger ?? -0.15;
@@ -704,6 +775,9 @@ export class FireEngine {
       balanceNative: init.principalNative,
       remainingYears: init.remainingYears,
       minimumPayment: init.minimumPayment,
+      ...(init.annualPayment !== undefined ? { annualPayment: init.annualPayment } : {}),
+      ...(init.startYear !== undefined ? { startYear: init.startYear } : {}),
+      ...(init.startAge !== undefined ? { startAge: init.startAge } : {}),
       shortTerm: init.shortTerm,
     };
     state.scheduledPayment = this.computeScheduledPayment(state);
