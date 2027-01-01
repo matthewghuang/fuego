@@ -1,17 +1,30 @@
-import { useRef, type ChangeEvent } from 'react';
-import Editor, { type OnMount } from '@monaco-editor/react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import Editor, { type Monaco, type OnMount } from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
-import { MONACO_THEME_NAMES, type EditorTheme } from '../scripting/monacoSetup';
+import type {
+  ParamDefinition,
+  ParamValue,
+  ParamValues,
+  ScriptErrorInfo,
+} from '../engine/types';
 import { formatDuration } from '../lib/format';
+import { MONACO_THEME_NAMES, type EditorTheme } from '../scripting/monacoSetup';
+import { ApiQuickInsert } from './ApiQuickInsert';
 import {
+  BookOpenIcon,
+  ChevronDownIcon,
   CodeIcon,
   DownloadIcon,
+  FolderIcon,
   PlayIcon,
   SaveIcon,
+  SlidersIcon,
+  SparklesIcon,
   StopIcon,
   TrashIcon,
   UploadIcon,
 } from './Icons';
+import { ParamControls } from './ParamControls';
 
 export interface PresetOption {
   id: string;
@@ -19,17 +32,33 @@ export interface PresetOption {
   group: 'Built-in' | 'Saved' | 'Current';
 }
 
+export type LeftPaneTab = 'controls' | 'code';
+
+export interface EditorJumpTarget {
+  line: number;
+  column?: number;
+  nonce: number;
+}
+
 interface EditorPaneProps {
-  presets: PresetOption[];
-  presetId: string;
+  activePresetName: string;
   presetDescription: string;
-  onSelectPreset: (id: string) => void;
+  onOpenScenarioModal: (tab?: 'library' | 'wizard') => void;
   onSavePreset: () => void;
   onDeletePreset: () => void;
   canDeletePreset: boolean;
   onResetPreset: () => void;
+  activeTab: LeftPaneTab;
+  onTabChange: (tab: LeftPaneTab) => void;
+  exploreMode: boolean;
+  paramDefinitions: ParamDefinition[];
+  paramValues: ParamValues;
+  onParamChange: (id: string, value: ParamValue) => void;
+  onParamReset: () => void;
   code: string;
   onCodeChange: (code: string) => void;
+  error: ScriptErrorInfo | null;
+  jumpTarget: EditorJumpTarget | null;
   theme: EditorTheme;
   fontSize: number;
   onFontSizeChange: (fontSize: number) => void;
@@ -51,16 +80,24 @@ const MIN_FONT = 9;
 const MAX_FONT = 24;
 
 export function EditorPane({
-  presets,
-  presetId,
+  activePresetName,
   presetDescription,
-  onSelectPreset,
+  onOpenScenarioModal,
   onSavePreset,
   onDeletePreset,
   canDeletePreset,
   onResetPreset,
+  activeTab,
+  onTabChange,
+  exploreMode,
+  paramDefinitions,
+  paramValues,
+  onParamChange,
+  onParamReset,
   code,
   onCodeChange,
+  error,
+  jumpTarget,
   theme,
   fontSize,
   onFontSizeChange,
@@ -76,9 +113,16 @@ export function EditorPane({
   onExportJs,
   onExportJson,
 }: EditorPaneProps) {
+  const [apiOpen, setApiOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
   const runRef = useRef(onRun);
   runRef.current = onRun;
+
+  const modifiedParamCount = paramDefinitions.filter(
+    (def) => paramValues[def.id] !== def.default,
+  ).length;
 
   const handleFile = (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -87,9 +131,68 @@ export function EditorPane({
   };
 
   const handleMount: OnMount = (instance, monaco) => {
+    editorRef.current = instance;
+    monacoRef.current = monaco;
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       runRef.current();
     });
+  };
+
+  // Sync live error markers into Monaco editor.
+  useEffect(() => {
+    const instance = editorRef.current;
+    const monaco = monacoRef.current;
+    if (!instance || !monaco) return;
+    const model = instance.getModel();
+    if (!model) return;
+
+    if (error && error.line !== undefined) {
+      const lineCount = model.getLineCount();
+      const line = Math.max(1, Math.min(lineCount, error.line));
+      const maxCol = model.getLineMaxColumn(line);
+      const startCol = Math.max(1, Math.min(maxCol, error.column ?? 1));
+      monaco.editor.setModelMarkers(model, 'fuego-runtime', [
+        {
+          severity: monaco.MarkerSeverity.Error,
+          message: error.hook ? `[${error.hook}] ${error.message}` : error.message,
+          startLineNumber: line,
+          startColumn: startCol,
+          endLineNumber: line,
+          endColumn: maxCol,
+        },
+      ]);
+    } else {
+      monaco.editor.setModelMarkers(model, 'fuego-runtime', []);
+    }
+  }, [error, code]);
+
+  // Jump editor cursor when user clicks an error location chip.
+  useEffect(() => {
+    if (!jumpTarget) return;
+    const instance = editorRef.current;
+    if (!instance) return;
+    const model = instance.getModel();
+    const maxLine = model ? model.getLineCount() : jumpTarget.line;
+    const lineNumber = Math.max(1, Math.min(maxLine, jumpTarget.line));
+    const column = Math.max(1, jumpTarget.column ?? 1);
+    instance.revealLineInCenter(lineNumber);
+    instance.setPosition({ lineNumber, column });
+    instance.focus();
+  }, [jumpTarget]);
+
+  const handleInsertSnippet = (snippetCode: string) => {
+    const instance = editorRef.current;
+    if (instance) {
+      const selection = instance.getSelection();
+      if (selection) {
+        instance.executeEdits('fuego-quick-insert', [
+          { range: selection, text: `\n${snippetCode}\n`, forceMoveMarkers: true },
+        ]);
+        instance.focus();
+        return;
+      }
+    }
+    onCodeChange(`${code.trimEnd()}\n\n${snippetCode}\n`);
   };
 
   const editorOptions: editor.IStandaloneEditorConstructionOptions = {
@@ -127,36 +230,34 @@ export function EditorPane({
     ariaLabel: 'Scenario script editor',
   };
 
-  const groups: PresetOption['group'][] = ['Current', 'Built-in', 'Saved'];
+  const effectiveTab: LeftPaneTab = exploreMode ? 'controls' : activeTab;
 
   return (
     <div className="editor-pane">
       <div className="preset-bar">
-        <label className="preset-label" htmlFor="preset-select">
-          Scenario
-        </label>
-        <select
-          id="preset-select"
-          className="select-input preset-select"
-          value={presetId}
-          onChange={(event) => onSelectPreset(event.target.value)}
+        <button
+          type="button"
+          className="scenario-picker-btn"
+          onClick={() => onOpenScenarioModal('library')}
           disabled={running}
-          title="Switch scenario preset"
+          title="Switch or browse scenario templates"
         >
-          {groups.map((group) => {
-            const options = presets.filter((preset) => preset.group === group);
-            if (options.length === 0) return null;
-            return (
-              <optgroup label={group} key={group}>
-                {options.map((preset) => (
-                  <option value={preset.id} key={preset.id}>
-                    {preset.name}
-                  </option>
-                ))}
-              </optgroup>
-            );
-          })}
-        </select>
+          <FolderIcon size={14} />
+          <span className="scenario-picker-name">{activePresetName}</span>
+          <ChevronDownIcon size={13} />
+        </button>
+
+        <button
+          type="button"
+          className="ghost-button compact-button"
+          onClick={() => onOpenScenarioModal('wizard')}
+          disabled={running}
+          title="Generate a personalized scenario with the Quick Start Wizard"
+        >
+          <SparklesIcon size={13} />
+          Wizard
+        </button>
+
         <button
           type="button"
           className="icon-button"
@@ -166,16 +267,18 @@ export function EditorPane({
         >
           <SaveIcon size={15} />
         </button>
-        <button
-          type="button"
-          className="icon-button"
-          onClick={onResetPreset}
-          title="Restore the selected built-in or saved preset"
-          aria-label="Restore selected preset"
-          disabled={running}
-        >
-          <CodeIcon size={15} />
-        </button>
+        {!exploreMode ? (
+          <button
+            type="button"
+            className="icon-button"
+            onClick={onResetPreset}
+            title="Restore the selected built-in or saved preset"
+            aria-label="Restore selected preset"
+            disabled={running}
+          >
+            <CodeIcon size={15} />
+          </button>
+        ) : null}
         {canDeletePreset ? (
           <button
             type="button"
@@ -190,13 +293,13 @@ export function EditorPane({
         ) : null}
         <button
           type="button"
-          className="ghost-button compact-button"
+          className="icon-button"
           onClick={() => fileInputRef.current?.click()}
           title="Import a .js script or .json scenario bundle"
+          aria-label="Import script or bundle"
           disabled={running}
         >
-          <UploadIcon size={14} />
-          Import
+          <UploadIcon size={15} />
         </button>
         <input
           ref={fileInputRef}
@@ -221,130 +324,175 @@ export function EditorPane({
           <PlayIcon size={14} />
           Run
         </button>
-        <button
-          type="button"
-          className="cancel-button"
-          onClick={onCancel}
-          disabled={!running}
-          title="Cancel the running simulation"
-        >
-          <StopIcon size={12} />
-          Cancel
-        </button>
+        {running ? (
+          <button
+            type="button"
+            className="cancel-button"
+            onClick={onCancel}
+            title="Terminate the running Web Worker"
+          >
+            <StopIcon size={13} />
+            Cancel
+          </button>
+        ) : null}
 
-        <div className="run-option-group">
-          <span className="run-option-label">Runs</span>
-          <div className="segmented" role="group" aria-label="Monte Carlo run count">
-            {RUN_OPTIONS.map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={runs === option ? 'segment segment-active' : 'segment'}
-                aria-pressed={runs === option}
-                disabled={running}
-                onClick={() => onRunsChange(option)}
-                title={
-                  option === 1
-                    ? 'Single deterministic run'
-                    : `${option} seeded Monte Carlo runs`
-                }
-              >
-                {option.toLocaleString()}
-              </button>
-            ))}
-          </div>
+        <div className="segmented" role="group" aria-label="Simulation runs">
+          {RUN_OPTIONS.map((option) => (
+            <button
+              key={option}
+              type="button"
+              className={runs === option ? 'segmented-btn active' : 'segmented-btn'}
+              onClick={() => onRunsChange(option)}
+              disabled={running}
+              title={
+                option === 1
+                  ? 'Single deterministic run'
+                  : `${option.toLocaleString()} seeded Monte Carlo runs`
+              }
+            >
+              {option === 1 ? '1 run' : `${option.toLocaleString()}`}
+            </button>
+          ))}
         </div>
 
-        <label className="timeout-field" htmlFor="timeout-seconds">
-          <span className="run-option-label">Timeout</span>
-          <span className="timeout-input-wrap">
-            <input
-              id="timeout-seconds"
-              className="text-input timeout-input"
-              type="number"
-              min={1}
-              max={300}
-              step={1}
-              value={timeoutSeconds}
-              disabled={running}
-              onChange={(event) => {
-                const value = Number(event.target.value);
-                if (Number.isFinite(value)) {
-                  onTimeoutChange(Math.min(300, Math.max(1, Math.round(value))));
-                }
-              }}
-              title="Terminate the worker after this many seconds"
-            />
-            <span className="timeout-unit">s</span>
-          </span>
+        <label className="timeout-control" title="Execution timeout in seconds">
+          <span>Max</span>
+          <input
+            type="number"
+            className="timeout-input"
+            min={1}
+            max={300}
+            value={timeoutSeconds}
+            onChange={(event) => {
+              const parsed = Number(event.target.value);
+              if (Number.isFinite(parsed)) {
+                onTimeoutChange(Math.min(300, Math.max(1, Math.round(parsed))));
+              }
+            }}
+            disabled={running}
+            aria-label="Timeout in seconds"
+          />
+          <span>s</span>
         </label>
 
-        <span className={running ? 'timer-chip timer-running' : 'timer-chip'} aria-live="off">
-          {running ? <span className="pulse-dot" aria-hidden="true" /> : null}
-          {formatDuration(elapsedMs)}
-        </span>
+        {running ? <span className="elapsed-pill">{formatDuration(elapsedMs)}</span> : null}
       </div>
 
-      <div className="editor-container">
-        <Editor
-          height="100%"
-          language="javascript"
-          path="fuego-scenario.js"
-          theme={MONACO_THEME_NAMES[theme]}
-          value={code}
-          onChange={(value) => onCodeChange(value ?? '')}
-          onMount={handleMount}
-          options={editorOptions}
-          loading={<div className="editor-loading">Loading local Monaco editor…</div>}
-        />
-      </div>
+      {!exploreMode ? (
+        <div className="left-pane-tabs" role="tablist" aria-label="Editor or controls view">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'controls'}
+            className={effectiveTab === 'controls' ? 'left-tab active' : 'left-tab'}
+            onClick={() => onTabChange('controls')}
+          >
+            <SlidersIcon size={13} />
+            <span>Controls</span>
+            {paramDefinitions.length > 0 ? (
+              <span className="left-tab-badge">
+                {modifiedParamCount > 0 ? `${modifiedParamCount}/${paramDefinitions.length}` : paramDefinitions.length}
+              </span>
+            ) : null}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveTab === 'code'}
+            className={effectiveTab === 'code' ? 'left-tab active' : 'left-tab'}
+            onClick={() => onTabChange('code')}
+          >
+            <CodeIcon size={13} />
+            <span>Code</span>
+            {error ? <span className="left-tab-error-dot" title="Script has an error" /> : null}
+          </button>
 
-      <div className="editor-footer">
-        <div className="font-controls" role="group" aria-label="Editor font size">
-          <button
-            type="button"
-            className="mini-button"
-            onClick={() => onFontSizeChange(Math.max(MIN_FONT, fontSize - 1))}
-            disabled={fontSize <= MIN_FONT}
-            aria-label="Decrease editor font size"
-            title="Decrease font size"
-          >
-            A−
-          </button>
-          <span className="font-size-readout">{fontSize}px</span>
-          <button
-            type="button"
-            className="mini-button"
-            onClick={() => onFontSizeChange(Math.min(MAX_FONT, fontSize + 1))}
-            disabled={fontSize >= MAX_FONT}
-            aria-label="Increase editor font size"
-            title="Increase font size"
-          >
-            A+
-          </button>
-          <span className="autosave-note">Saved locally</span>
+          {effectiveTab === 'code' ? (
+            <div className="left-tab-tools">
+              <button
+                type="button"
+                className={apiOpen ? 'ghost-button compact-button active-toggle' : 'ghost-button compact-button'}
+                onClick={() => setApiOpen((open) => !open)}
+                title="Toggle API Quick-Insert reference drawer"
+              >
+                <BookOpenIcon size={13} />
+                API
+              </button>
+              <div className="font-controls" role="group" aria-label="Editor font size">
+                <button
+                  type="button"
+                  className="font-btn"
+                  onClick={() => onFontSizeChange(Math.max(MIN_FONT, fontSize - 1))}
+                  disabled={fontSize <= MIN_FONT}
+                  aria-label="Decrease font size"
+                >
+                  −
+                </button>
+                <span className="font-size-label">{fontSize}px</span>
+                <button
+                  type="button"
+                  className="font-btn"
+                  onClick={() => onFontSizeChange(Math.min(MAX_FONT, fontSize + 1))}
+                  disabled={fontSize >= MAX_FONT}
+                  aria-label="Increase font size"
+                >
+                  +
+                </button>
+              </div>
+              <button
+                type="button"
+                className="ghost-button compact-button"
+                onClick={onExportJs}
+                title="Download script as .js"
+              >
+                <DownloadIcon size={12} />
+                .js
+              </button>
+              <button
+                type="button"
+                className="ghost-button compact-button"
+                onClick={onExportJson}
+                title="Download scenario bundle as .json"
+              >
+                <DownloadIcon size={12} />
+                .json
+              </button>
+            </div>
+          ) : null}
         </div>
-        <div className="export-controls">
-          <button
-            type="button"
-            className="ghost-button compact-button"
-            onClick={onExportJs}
-            title="Download the current script as .js"
-          >
-            <DownloadIcon size={13} />
-            .js
-          </button>
-          <button
-            type="button"
-            className="ghost-button compact-button"
-            onClick={onExportJson}
-            title="Download a scenario bundle with code, controls, and settings as .json"
-          >
-            <DownloadIcon size={13} />
-            .json
-          </button>
+      ) : null}
+
+      {effectiveTab === 'controls' ? (
+        <div className="controls-scroll-pane">
+          <ParamControls
+            definitions={paramDefinitions}
+            values={paramValues}
+            onChange={onParamChange}
+            onReset={onParamReset}
+            embedded
+          />
         </div>
-      </div>
+      ) : (
+        <div className="editor-workspace">
+          <div className="editor-surface">
+            <Editor
+              height="100%"
+              language="javascript"
+              path="file:///fuego/scenario.js"
+              theme={MONACO_THEME_NAMES[theme]}
+              value={code}
+              onChange={(value) => onCodeChange(value ?? '')}
+              onMount={handleMount}
+              options={editorOptions}
+            />
+          </div>
+          <ApiQuickInsert
+            open={apiOpen}
+            onClose={() => setApiOpen(false)}
+            onInsert={handleInsertSnippet}
+          />
+        </div>
+      )}
     </div>
   );
 }

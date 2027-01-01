@@ -14,12 +14,14 @@ import type { SimStep } from '../engine/types';
 import { buildCashFlowSeries, type CashFlowPoint } from '../lib/chartData';
 import { CHART_COLORS, expenseBucketColor } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency } from '../lib/format';
+import { scaleStepForDisplay, type DisplayBasis } from '../lib/money';
 
 interface CashFlowChartProps {
   steps: SimStep[];
   currency: string;
+  basis: DisplayBasis;
+  onSelectStep?: (index: number) => void;
 }
-
 type CashFlowMode = 'buckets' | 'summary';
 
 interface CashFlowDatum extends CashFlowPoint {
@@ -129,10 +131,18 @@ function CashFlowTooltip({ active, payload, currency, buckets, mode }: CashFlowT
   );
 }
 
-export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
+export function CashFlowChart({ steps, currency, basis, onSelectStep }: CashFlowChartProps) {
   const [mode, setMode] = useState<CashFlowMode>('buckets');
-  const series = useMemo(() => buildCashFlowSeries(steps), [steps]);
-
+  const scaledSteps = useMemo(
+    () => (basis === 'real' ? steps : steps.map((s) => scaleStepForDisplay(s, basis))),
+    [steps, basis],
+  );
+  const yearToStepIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    steps.forEach((step, idx) => map.set(step.year, idx));
+    return map;
+  }, [steps]);
+  const series = useMemo(() => buildCashFlowSeries(scaledSteps), [scaledSteps]);
   const activeBuckets = useMemo(
     () =>
       series.buckets.filter((bucket) =>
@@ -200,7 +210,8 @@ export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
         <div>
           <h2 className="chart-title">Cash flow breakdown</h2>
           <p className="chart-subtitle">
-            Annual inflows above zero and outflows below zero, aligned by year. Real {currency}.
+            Annual inflows above zero and outflows below zero, aligned by year.{' '}
+            {basis === 'nominal' ? 'Future nominal' : 'Real'} {currency} · click any bar to inspect.
           </p>
         </div>
         {activeBuckets.length > 1 && (
@@ -250,13 +261,21 @@ export function CashFlowChart({ steps, currency }: CashFlowChartProps) {
         )}
       </div>
 
-      <div className="chart-body">
+      <div className={onSelectStep ? 'chart-body chart-body-clickable' : 'chart-body'}>
         <ResponsiveContainer width="100%" height={305}>
           <ComposedChart
             data={chartData}
+            syncId="fuego-timeline"
             stackOffset="sign"
             barCategoryGap="16%"
             margin={{ top: 10, right: 14, left: 4, bottom: 2 }}
+            onClick={(state) => {
+              if (!onSelectStep || typeof state?.activeTooltipIndex !== 'number') return;
+              const pt = chartData[state.activeTooltipIndex];
+              if (!pt) return;
+              const idx = yearToStepIndex.get(pt.year);
+              if (idx !== undefined) onSelectStep(idx);
+            }}
           >
             <CartesianGrid stroke={CHART_COLORS.grid} strokeOpacity={0.55} vertical={false} />
             <XAxis

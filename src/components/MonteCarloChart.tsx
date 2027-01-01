@@ -9,14 +9,18 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import type { MonteCarloBandPoint, MonteCarloSummary } from '../engine/types';
+import type { MonteCarloBandPoint, MonteCarloSummary, SimStep } from '../engine/types';
 import { evenTicks } from '../lib/chartData';
 import { CHART_COLORS } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency, formatPercent } from '../lib/format';
+import { stepInflation, type DisplayBasis } from '../lib/money';
 
 interface MonteCarloChartProps {
   monteCarlo: MonteCarloSummary;
+  steps?: SimStep[];
   currency: string;
+  basis: DisplayBasis;
+  onSelectStep?: (index: number) => void;
 }
 
 interface FanDatum extends MonteCarloBandPoint {
@@ -68,19 +72,50 @@ function FanTooltip({ active, payload, currency }: FanTooltipProps) {
   );
 }
 
-export function MonteCarloChart({ monteCarlo, currency }: MonteCarloChartProps) {
+export function MonteCarloChart({
+  monteCarlo,
+  steps,
+  currency,
+  basis,
+  onSelectStep,
+}: MonteCarloChartProps) {
+  const inflationByYear = useMemo(() => {
+    const map = new Map<number, number>();
+    if (steps) {
+      for (const step of steps) map.set(step.year, stepInflation(step));
+    }
+    return map;
+  }, [steps]);
+
   const data = useMemo<FanDatum[]>(
     () =>
-      monteCarlo.bands.map((band, index) => ({
-        ...band,
-        index,
-        outerBand: band.p90 - band.p10,
-        innerBand: band.p75 - band.p25,
-      })),
-    [monteCarlo.bands],
+      monteCarlo.bands.map((band, index) => {
+        const mult = basis === 'nominal' ? (inflationByYear.get(band.year) ?? 1) : 1;
+        const p10 = band.p10 * mult;
+        const p25 = band.p25 * mult;
+        const p50 = band.p50 * mult;
+        const p75 = band.p75 * mult;
+        const p90 = band.p90 * mult;
+        return {
+          ...band,
+          p10,
+          p25,
+          p50,
+          p75,
+          p90,
+          index,
+          outerBand: p90 - p10,
+          innerBand: p75 - p25,
+        };
+      }),
+    [monteCarlo.bands, basis, inflationByYear],
   );
   const ticks = useMemo(() => evenTicks(data.length, 7), [data.length]);
   const maxIndex = Math.max(0, data.length - 1);
+  const lastMult =
+    basis === 'nominal' && data.length > 0
+      ? (inflationByYear.get(data[data.length - 1].year) ?? 1)
+      : 1;
 
   if (data.length === 0) return null;
 
@@ -101,7 +136,7 @@ export function MonteCarloChart({ monteCarlo, currency }: MonteCarloChartProps) 
           </span>
           <span className="fan-stat">
             <span className="fan-stat-label">Median ending NW</span>
-            <strong>{formatCompactMoney(monteCarlo.endingNetWorthP50, currency)}</strong>
+            <strong>{formatCompactMoney(monteCarlo.endingNetWorthP50 * lastMult, currency)}</strong>
           </span>
         </div>
       </div>
@@ -121,9 +156,18 @@ export function MonteCarloChart({ monteCarlo, currency }: MonteCarloChartProps) 
         </span>
       </div>
 
-      <div className="chart-body">
+      <div className={onSelectStep ? 'chart-body chart-body-clickable' : 'chart-body'}>
         <ResponsiveContainer width="100%" height={310}>
-          <ComposedChart data={data} margin={{ top: 12, right: 14, left: 4, bottom: 4 }}>
+          <ComposedChart
+            data={data}
+            syncId="fuego-timeline"
+            margin={{ top: 12, right: 14, left: 4, bottom: 4 }}
+            onClick={(state) => {
+              if (onSelectStep && typeof state?.activeTooltipIndex === 'number') {
+                onSelectStep(state.activeTooltipIndex);
+              }
+            }}
+          >
             <CartesianGrid stroke={CHART_COLORS.grid} strokeOpacity={0.55} vertical={false} />
             <XAxis
               dataKey="index"
@@ -203,8 +247,9 @@ export function MonteCarloChart({ monteCarlo, currency }: MonteCarloChartProps) 
         </ResponsiveContainer>
       </div>
       <div className="chart-footnote">
-        Ending net worth range: {formatCompactMoney(monteCarlo.endingNetWorthP10, currency)} (p10) to{' '}
-        {formatCompactMoney(monteCarlo.endingNetWorthP90, currency)} (p90)
+        {basis === 'nominal' ? 'Future nominal' : 'Real'} {currency} · Ending net worth range:{' '}
+        {formatCompactMoney(monteCarlo.endingNetWorthP10 * lastMult, currency)} (p10) to{' '}
+        {formatCompactMoney(monteCarlo.endingNetWorthP90 * lastMult, currency)} (p90)
       </div>
     </section>
   );

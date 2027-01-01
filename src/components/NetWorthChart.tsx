@@ -20,10 +20,16 @@ import {
 } from '../lib/chartData';
 import { CHART_COLORS, PHASE_LEGEND, phaseColor } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency } from '../lib/format';
+import { scaleMoney, type DisplayBasis } from '../lib/money';
 
 interface NetWorthChartProps {
   steps: SimStep[];
   currency: string;
+  basis: DisplayBasis;
+  baselineSteps?: SimStep[] | null;
+  baselineLabel?: string | null;
+  selectedStepIndex?: number | null;
+  onSelectStep?: (index: number) => void;
 }
 
 interface NetWorthPoint {
@@ -34,6 +40,8 @@ interface NetWorthPoint {
   liquidNetWorth: number;
   totalNetWorth: number;
   totalDebt: number;
+  baselineTotalNetWorth?: number;
+  baselineLiquidNetWorth?: number;
   milestones: Milestone[];
 }
 
@@ -41,8 +49,8 @@ interface NetWorthTooltipProps {
   active?: boolean;
   payload?: Array<{ payload: NetWorthPoint }>;
   currency: string;
+  baselineLabel?: string | null;
 }
-
 interface PositionedMilestonePin extends MilestonePin {
   side: 'left' | 'right';
   topOffset: number;
@@ -136,9 +144,14 @@ function MilestonePinLabel({ viewBox, label, color, side, topOffset }: Milestone
   );
 }
 
-function NetWorthTooltip({ active, payload, currency }: NetWorthTooltipProps) {
+function NetWorthTooltip({ active, payload, currency, baselineLabel }: NetWorthTooltipProps) {
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0].payload;
+  const totalDelta =
+    point.baselineTotalNetWorth !== undefined
+      ? point.totalNetWorth - point.baselineTotalNetWorth
+      : undefined;
+
   return (
     <div className="chart-tooltip">
       <div className="chart-tooltip-title">
@@ -160,6 +173,24 @@ function NetWorthTooltip({ active, payload, currency }: NetWorthTooltipProps) {
         Total debt
         <strong>{formatCurrency(point.totalDebt, currency)}</strong>
       </div>
+      {point.baselineTotalNetWorth !== undefined ? (
+        <div className="chart-tooltip-total">
+          <div className="chart-tooltip-row">
+            <span className="tooltip-key" style={{ background: 'var(--muted)' }} />
+            {baselineLabel ? `Baseline (${baselineLabel})` : 'Pinned baseline'}
+            <strong>{formatCurrency(point.baselineTotalNetWorth, currency)}</strong>
+          </div>
+          {totalDelta !== undefined ? (
+            <div className="chart-tooltip-row">
+              <span>Delta vs. baseline</span>
+              <strong className={totalDelta >= 0 ? 'tone-positive' : 'tone-negative'}>
+                {totalDelta >= 0 ? '+' : ''}
+                {formatCurrency(totalDelta, currency)}
+              </strong>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {point.milestones.length > 0 && (
         <div className="chart-tooltip-total">
           {point.milestones.map((milestone) => (
@@ -177,20 +208,44 @@ function NetWorthTooltip({ active, payload, currency }: NetWorthTooltipProps) {
   );
 }
 
-export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
+export function NetWorthChart({
+  steps,
+  currency,
+  basis,
+  baselineSteps,
+  baselineLabel,
+  selectedStepIndex,
+  onSelectStep,
+}: NetWorthChartProps) {
+  const baselineByYear = useMemo(() => {
+    if (!baselineSteps || baselineSteps.length === 0) return null;
+    const map = new Map<number, SimStep>();
+    for (const step of baselineSteps) map.set(step.year, step);
+    return map;
+  }, [baselineSteps]);
+
   const data = useMemo<NetWorthPoint[]>(
     () =>
-      steps.map((step, index) => ({
-        index,
-        year: step.year,
-        age: step.age,
-        phase: step.phase,
-        liquidNetWorth: step.liquidNetWorth,
-        totalNetWorth: step.totalNetWorth,
-        totalDebt: step.totalDebt,
-        milestones: step.milestones,
-      })),
-    [steps],
+      steps.map((step, index) => {
+        const baseStep = baselineByYear?.get(step.year);
+        return {
+          index,
+          year: step.year,
+          age: step.age,
+          phase: step.phase,
+          liquidNetWorth: scaleMoney(step.liquidNetWorth, step, basis),
+          totalNetWorth: scaleMoney(step.totalNetWorth, step, basis),
+          totalDebt: scaleMoney(step.totalDebt, step, basis),
+          ...(baseStep
+            ? {
+                baselineTotalNetWorth: scaleMoney(baseStep.totalNetWorth, baseStep, basis),
+                baselineLiquidNetWorth: scaleMoney(baseStep.liquidNetWorth, baseStep, basis),
+              }
+            : {}),
+          milestones: step.milestones,
+        };
+      }),
+    [steps, basis, baselineByYear],
   );
   const maxIndex = Math.max(0, data.length - 1);
   const bands = useMemo(() => buildPhaseBands(steps), [steps]);
@@ -230,9 +285,18 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
         </div>
       </div>
 
-      <div className="chart-body">
+      <div className={onSelectStep ? 'chart-body chart-body-clickable' : 'chart-body'}>
         <ResponsiveContainer width="100%" height={330}>
-          <ComposedChart data={data} margin={{ top: 14, right: 14, left: 4, bottom: 4 }}>
+          <ComposedChart
+            data={data}
+            syncId="fuego-timeline"
+            margin={{ top: 14, right: 14, left: 4, bottom: 4 }}
+            onClick={(state) => {
+              if (onSelectStep && typeof state?.activeTooltipIndex === 'number') {
+                onSelectStep(state.activeTooltipIndex);
+              }
+            }}
+          >
             <CartesianGrid stroke={CHART_COLORS.grid} strokeOpacity={0.55} vertical={false} />
             {bands.map((band) => (
               <ReferenceArea
@@ -265,6 +329,17 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
                 />
               );
             })}
+            {selectedStepIndex !== null &&
+            selectedStepIndex !== undefined &&
+            selectedStepIndex >= 0 &&
+            selectedStepIndex < data.length ? (
+              <ReferenceLine
+                x={selectedStepIndex}
+                stroke={CHART_COLORS.accent}
+                strokeWidth={1.8}
+                strokeDasharray="2 2"
+              />
+            ) : null}
             <XAxis
               dataKey="index"
               type="number"
@@ -288,7 +363,7 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
               width={68}
             />
             <Tooltip
-              content={<NetWorthTooltip currency={currency} />}
+              content={<NetWorthTooltip currency={currency} baselineLabel={baselineLabel} />}
               cursor={{ stroke: 'var(--muted)', strokeDasharray: '3 3', strokeOpacity: 0.6 }}
             />
             <Legend
@@ -326,12 +401,25 @@ export function NetWorthChart({ steps, currency }: NetWorthChartProps) {
               dot={false}
               isAnimationActive={false}
             />
+            {baselineByYear ? (
+              <Line
+                type="monotone"
+                dataKey="baselineTotalNetWorth"
+                name={baselineLabel ? `Baseline: ${baselineLabel}` : 'Pinned baseline'}
+                stroke="var(--muted)"
+                strokeWidth={1.8}
+                strokeDasharray="6 4"
+                strokeOpacity={0.8}
+                dot={false}
+                isAnimationActive={false}
+              />
+            ) : null}
           </ComposedChart>
         </ResponsiveContainer>
       </div>
       <div className="chart-footnote">
-        Real {currency} · {steps.length} steps · shaded bands show the active phase, dashed pins show
-        milestones
+        {basis === 'nominal' ? 'Future nominal' : 'Real'} {currency} · {steps.length} steps ·
+        click any year to inspect the waterfall breakdown
       </div>
     </section>
   );

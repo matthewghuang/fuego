@@ -35,6 +35,7 @@ import {
   type SnapshotIncome,
 } from './snapshot';
 import type {
+  AccountSummaryMeta,
   AddAssetOptions,
   AddDebtOptions,
   AllocationWeights,
@@ -627,6 +628,7 @@ export class FireEngine {
       fxRates: { ...this.fxRates },
       events: ledger.events,
       milestones: ledger.milestones,
+      inflationFactor: this.inflationFactor,
     };
 
     if (this.captureSteps) this.steps.push(step);
@@ -676,6 +678,18 @@ export class FireEngine {
       summary,
       failed: this.failed,
     };
+  }
+
+  getAccountSummaryMeta(): Record<string, AccountSummaryMeta> {
+    const out: Record<string, AccountSummaryMeta> = {};
+    for (const account of this.accounts.values()) {
+      out[account.id] = {
+        taxTreatment: account.taxTreatment,
+        cashEquivalent: account.cashEquivalent,
+        accessibleAge: account.accessibleAge,
+      };
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------------------

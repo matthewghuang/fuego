@@ -1,13 +1,14 @@
 import { useState, type ChangeEvent, type ReactNode } from 'react';
 import type { ParamDefinition, ParamValue, ParamValues } from '../engine/types';
 import { formatCurrencyInput, formatNumber } from '../lib/format';
-import { ChevronDownIcon, ResetIcon, SlidersIcon } from './Icons';
+import { ChevronDownIcon, ResetIcon, SearchIcon, SlidersIcon } from './Icons';
 
 interface ParamControlsProps {
   definitions: ParamDefinition[];
   values: ParamValues;
   onChange: (id: string, value: ParamValue) => void;
   onReset: () => void;
+  embedded?: boolean;
 }
 
 interface ParamGroup {
@@ -218,44 +219,87 @@ function renderControl(
 }
 
 /** Collapsible, group-accordion Controls panel generated from config.params. */
-export function ParamControls({ definitions, values, onChange, onReset }: ParamControlsProps) {
+export function ParamControls({
+  definitions,
+  values,
+  onChange,
+  onReset,
+  embedded = false,
+}: ParamControlsProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({});
+  const [search, setSearch] = useState('');
 
-  if (definitions.length === 0) return null;
+  if (definitions.length === 0) {
+    if (!embedded) return null;
+    return (
+      <div className="controls-empty-pane">
+        <SlidersIcon size={22} />
+        <h3>No interactive controls defined</h3>
+        <p>
+          Add a <code>params</code> array to <code>config</code> in the Code tab to generate live
+          sliders, currency inputs, and toggles here.
+        </p>
+      </div>
+    );
+  }
 
+  const normalizedSearch = search.trim().toLowerCase();
   const groups: ParamGroup[] = [];
   for (const definition of definitions) {
     if (!isVisible(definition, values)) continue;
+    if (
+      normalizedSearch &&
+      !definition.label.toLowerCase().includes(normalizedSearch) &&
+      !(definition.description ?? '').toLowerCase().includes(normalizedSearch) &&
+      !(definition.group ?? '').toLowerCase().includes(normalizedSearch)
+    ) {
+      continue;
+    }
     const name = definition.group ?? 'Controls';
     const group = groups.find((item) => item.name === name);
     if (group) group.items.push(definition);
     else groups.push({ name, items: [definition] });
   }
   const visibleCount = groups.reduce((total, group) => total + group.items.length, 0);
-  const modified = definitions.some((definition) => values[definition.id] !== definition.default);
+  const modifiedCount = definitions.filter(
+    (definition) => values[definition.id] !== definition.default,
+  ).length;
+  const modified = modifiedCount > 0;
 
   return (
-    <section className="controls-panel" aria-label="Scenario controls">
+    <section
+      className={embedded ? 'controls-panel controls-embedded' : 'controls-panel'}
+      aria-label="Scenario controls"
+    >
       <div className="controls-header">
-        <button
-          type="button"
-          className="controls-toggle"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed((current) => !current)}
-        >
-          <ChevronDownIcon
-            size={16}
-            className={collapsed ? 'chevron chevron-collapsed' : 'chevron'}
-          />
-          <SlidersIcon size={16} />
-          <span className="controls-title">Scenario controls</span>
-          <span className="controls-count">
-            {visibleCount === definitions.length
-              ? `${definitions.length}`
-              : `${visibleCount} of ${definitions.length}`}
-          </span>
-        </button>
+        {embedded ? (
+          <div className="controls-embedded-heading">
+            <SlidersIcon size={15} />
+            <span className="controls-title">Scenario controls</span>
+            <span className="controls-count">{visibleCount}</span>
+            {modified ? <span className="controls-modified-badge">{modifiedCount} edited</span> : null}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="controls-toggle"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed((current) => !current)}
+          >
+            <ChevronDownIcon
+              size={16}
+              className={collapsed ? 'chevron chevron-collapsed' : 'chevron'}
+            />
+            <SlidersIcon size={16} />
+            <span className="controls-title">Scenario controls</span>
+            <span className="controls-count">
+              {visibleCount === definitions.length
+                ? `${definitions.length}`
+                : `${visibleCount} of ${definitions.length}`}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           className="ghost-button controls-reset"
@@ -264,17 +308,35 @@ export function ParamControls({ definitions, values, onChange, onReset }: ParamC
           title="Reset every control to its script default"
         >
           <ResetIcon size={14} />
-          Reset to Defaults
+          Reset
         </button>
       </div>
 
-      {!collapsed ? (
+      {embedded && definitions.length >= 6 ? (
+        <div className="controls-search-bar">
+          <SearchIcon size={13} />
+          <input
+            type="text"
+            className="controls-search-input"
+            placeholder="Filter controls…"
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            aria-label="Filter controls"
+          />
+        </div>
+      ) : null}
+
+      {embedded || !collapsed ? (
         <div className="controls-body">
           {groups.length === 0 ? (
-            <p className="controls-empty">No controls match the current toggle or select values.</p>
+            <p className="controls-empty">
+              {normalizedSearch
+                ? `No controls match "${search}".`
+                : 'No controls match the current toggle or select values.'}
+            </p>
           ) : (
             groups.map((group) => {
-              const closed = closedGroups[group.name] === true;
+              const closed = !normalizedSearch && closedGroups[group.name] === true;
               return (
                 <div className="control-group" key={group.name}>
                   <button
@@ -293,18 +355,24 @@ export function ParamControls({ definitions, values, onChange, onReset }: ParamC
                     <span className="control-group-count">{group.items.length}</span>
                   </button>
                   {!closed ? (
-                    <div className="control-grid">
-                      {group.items.map((definition) => (
-                        <div className="param-field" key={definition.id}>
-                          <label className="param-label" htmlFor={`param-${definition.id}`}>
-                            {definition.label}
-                          </label>
-                          {renderControl(definition, values, onChange)}
-                          {definition.description ? (
-                            <p className="param-description">{definition.description}</p>
-                          ) : null}
-                        </div>
-                      ))}
+                    <div className={embedded ? 'control-grid control-grid-single' : 'control-grid'}>
+                      {group.items.map((definition) => {
+                        const isDirty = values[definition.id] !== definition.default;
+                        return (
+                          <div className="param-field" key={definition.id}>
+                            <label className="param-label" htmlFor={`param-${definition.id}`}>
+                              <span>{definition.label}</span>
+                              {isDirty ? (
+                                <span className="param-dirty-dot" title="Modified from script default" />
+                              ) : null}
+                            </label>
+                            {renderControl(definition, values, onChange)}
+                            {definition.description ? (
+                              <p className="param-description">{definition.description}</p>
+                            ) : null}
+                          </div>
+                        );
+                      })}
                     </div>
                   ) : null}
                 </div>
@@ -312,8 +380,7 @@ export function ParamControls({ definitions, values, onChange, onReset }: ParamC
             })
           )}
           <p className="controls-hint">
-            Changes save for this script and re-run automatically. Values are passed to the worker
-            with every simulation.
+            Changes save automatically per script and re-run live in the Web Worker.
           </p>
         </div>
       ) : null}

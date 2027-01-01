@@ -436,6 +436,8 @@ export interface SimStep {
   fxRates: Record<string, number>;
   events: TimelineEvent[];
   milestones: Milestone[];
+  /** Cumulative inflation multiplier at the end of this step (1.0 at start). */
+  inflationFactor?: number;
 }
 
 export interface FireAges {
@@ -472,6 +474,15 @@ export interface MonteCarloBandPoint {
   p90: number;
 }
 
+export type RepresentativePathKey = 'deterministic' | 'p50' | 'p10' | 'p90' | 'run0';
+
+export interface RepresentativePath {
+  key: RepresentativePathKey;
+  label: string;
+  runIndex: number | null;
+  steps: SimStep[];
+  summary: SimulationSummary;
+}
 export interface MonteCarloSummary {
   runs: number;
   seed: number;
@@ -480,8 +491,15 @@ export interface MonteCarloSummary {
   endingNetWorthP10: number;
   endingNetWorthP50: number;
   endingNetWorthP90: number;
+  /** Representative full-step trajectories (deterministic, median P50, P10, P90, run0). */
+  representativePaths?: Partial<Record<RepresentativePathKey, RepresentativePath>>;
 }
 
+export interface AccountSummaryMeta {
+  taxTreatment: TaxTreatment;
+  cashEquivalent: boolean;
+  accessibleAge: number;
+}
 export interface SimulationResult {
   steps: SimStep[];
   summary: SimulationSummary;
@@ -492,6 +510,35 @@ export interface SimulationResult {
   paramValues: ParamValues;
   /** Reporting currency used by all real monetary values. */
   currency: string;
+  /** Account metadata for tax-bucket and composition charts. */
+  accountMeta?: Record<string, AccountSummaryMeta>;
+}
+export interface SensitivityPoint {
+  paramId: string;
+  label: string;
+  group?: string;
+  type: ParamType;
+  baseValue: ParamValue;
+  lowValue: ParamValue;
+  highValue: ParamValue;
+  lowLabel: string;
+  highLabel: string;
+  lowFireAge: number | null;
+  baseFireAge: number | null;
+  highFireAge: number | null;
+  lowEndingNetWorth: number;
+  baseEndingNetWorth: number;
+  highEndingNetWorth: number;
+  fireAgeSpread: number;
+  endingNetWorthSpread: number;
+}
+
+export interface SensitivityResult {
+  baseFireAge: number | null;
+  baseEndingNetWorth: number;
+  currency: string;
+  points: SensitivityPoint[];
+  elapsedMs: number;
 }
 
 export interface SimulationRunOptions {
@@ -510,15 +557,24 @@ export interface ScriptErrorInfo {
   stack?: string;
 }
 
-export interface WorkerRunRequest {
-  type: 'run';
-  requestId: number;
-  code: string;
-  runs: number;
-  seed?: number;
-  params?: ParamValues;
-}
+export type WorkerRunRequest =
+  | {
+      type: 'run';
+      requestId: number;
+      code: string;
+      runs: number;
+      seed?: number;
+      params?: ParamValues;
+    }
+  | {
+      type: 'sensitivity';
+      requestId: number;
+      code: string;
+      seed?: number;
+      params?: ParamValues;
+    };
 
 export type WorkerRunResponse =
   | { type: 'result'; requestId: number; result: SimulationResult; elapsedMs: number }
+  | { type: 'sensitivityResult'; requestId: number; sensitivity: SensitivityResult }
   | { type: 'error'; requestId: number; error: ScriptErrorInfo };

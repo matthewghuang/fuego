@@ -5,19 +5,35 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { EditorPane, type PresetOption } from './components/EditorPane';
-import { FlameIcon, MoonIcon, SunIcon } from './components/Icons';
-import { ResultsPane } from './components/ResultsPane';
+import {
+  EditorPane,
+  type EditorJumpTarget,
+  type LeftPaneTab,
+} from './components/EditorPane';
+import {
+  CheckIcon,
+  FlameIcon,
+  MoonIcon,
+  PanelLeftIcon,
+  ShareIcon,
+  SunIcon,
+} from './components/Icons';
+import { ResultsPane, type PinnedBaseline } from './components/ResultsPane';
+import { ScenarioModal } from './components/ScenarioModal';
 import type {
   ParamDefinition,
   ParamValue,
   ParamValues,
   ScriptErrorInfo,
+  SensitivityResult,
+  SimStep,
+  SimulationSummary,
   WorkerRunRequest,
   WorkerRunResponse,
 } from './engine/types';
 import { exportStepsToCsv } from './lib/csv';
 import { downloadText } from './lib/download';
+import { buildShareUrl, decodeSharedScenario } from './lib/share';
 import {
   clearParamValues,
   createScenarioBundle,
@@ -42,8 +58,8 @@ import { DEFAULT_PRESET_ID, PRESETS } from './scripting/presets';
 
 const CUSTOM_BUFFER_ID = '__buffer__';
 const RUN_OPTIONS = [1, 100, 1000];
-const SPLITTER_MIN = 32;
-const SPLITTER_MAX = 68;
+const SPLITTER_MIN = 26;
+const SPLITTER_MAX = 66;
 
 interface InitialState {
   settings: EditorSettings;
@@ -130,7 +146,19 @@ export function App() {
   const [elapsedMs, setElapsedMs] = useState(0);
   const [runs, setRuns] = useState<number>(initial.runs);
   const [timeoutSeconds, setTimeoutSeconds] = useState<number>(initial.timeoutSeconds);
-  const [leftPct, setLeftPct] = useState(46);
+  const [leftPct, setLeftPct] = useState(38);
+
+  // Studio UX state
+  const [leftTab, setLeftTab] = useState<LeftPaneTab>('controls');
+  const [exploreMode, setExploreMode] = useState(false);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [modalTab, setModalTab] = useState<'library' | 'wizard'>('library');
+  const [baseline, setBaseline] = useState<PinnedBaseline | null>(null);
+  const [sensitivity, setSensitivity] = useState<SensitivityResult | null>(null);
+  const [sensitivityRunning, setSensitivityRunning] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState<EditorJumpTarget | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
 
   const codeRef = useRef(code);
   const paramValuesRef = useRef(paramValues);
@@ -141,10 +169,13 @@ export function App() {
   const presetIdRef = useRef(presetId);
   const runningRef = useRef(running);
   const workerRef = useRef<Worker | null>(null);
+  const sensWorkerRef = useRef<Worker | null>(null);
   const deadlineRef = useRef<number | null>(null);
   const tickerRef = useRef<number | null>(null);
   const autoRunTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const runTokenRef = useRef(0);
+  const sensTokenRef = useRef(0);
   const runStartRef = useRef(0);
   const initialRunStartedRef = useRef(false);
   const workspaceRef = useRef<HTMLElement>(null);
@@ -158,6 +189,15 @@ export function App() {
   savedPresetsRef.current = savedPresets;
   presetIdRef.current = presetId;
   runningRef.current = running;
+
+  function showToast(message: string) {
+    setToast(message);
+    if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 3200);
+  }
 
   function clearDeadline() {
     if (deadlineRef.current !== null) {
@@ -187,6 +227,15 @@ export function App() {
     worker.onmessage = null;
     worker.onerror = null;
     worker.onmessageerror = null;
+    worker.terminate();
+  }
+
+  function terminateSensitivityWorker() {
+    const worker = sensWorkerRef.current;
+    sensWorkerRef.current = null;
+    if (!worker) return;
+    worker.onmessage = null;
+    worker.onerror = null;
     worker.terminate();
   }
 
@@ -276,15 +325,13 @@ export function App() {
         setLastRun(stored);
         saveLastRun(stored);
 
-        // Adopt normalized defaults/clamps only when the user has not changed a
-        // control again while this run was in flight.
         const unchangedSinceStart =
           JSON.stringify(paramValuesRef.current) === JSON.stringify(runParams);
         if (codeRef.current === runCode && unchangedSinceStart) {
           paramValuesRef.current = data.result.paramValues;
           setParamValues(data.result.paramValues);
         }
-      } else {
+      } else if (data.type === 'error') {
         setError(data.error);
       }
     };
@@ -321,6 +368,69 @@ export function App() {
     worker.postMessage(request);
   }
 
+  function handleRunSensitivity() {
+    terminateSensitivityWorker();
+    const token = ++sensTokenRef.current;
+    setSensitivityRunning(true);
+
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./worker/simulation.worker.ts', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      setSensitivityRunning(false);
+      showToast('Could not start sensitivity worker.');
+      return;
+    }
+    sensWorkerRef.current = worker;
+
+    const cleanup = () => {
+      if (sensWorkerRef.current === worker) {
+        sensWorkerRef.current = null;
+        worker.onmessage = null;
+        worker.onerror = null;
+        worker.terminate();
+      }
+    };
+
+    const timeout = window.setTimeout(() => {
+      if (token !== sensTokenRef.current) return;
+      cleanup();
+      setSensitivityRunning(false);
+      showToast('Sensitivity sweep timed out after 30s.');
+    }, 30_000);
+
+    worker.onmessage = (event: MessageEvent<WorkerRunResponse>) => {
+      const data = event.data;
+      if (!data || data.requestId !== token || token !== sensTokenRef.current) return;
+      window.clearTimeout(timeout);
+      cleanup();
+      setSensitivityRunning(false);
+      if (data.type === 'sensitivityResult') {
+        setSensitivity(data.sensitivity);
+      } else if (data.type === 'error') {
+        setError(data.error);
+      }
+    };
+
+    worker.onerror = () => {
+      if (token !== sensTokenRef.current) return;
+      window.clearTimeout(timeout);
+      cleanup();
+      setSensitivityRunning(false);
+      showToast('Sensitivity worker failed.');
+    };
+
+    const request: WorkerRunRequest = {
+      type: 'sensitivity',
+      requestId: token,
+      code: codeRef.current,
+      ...(Object.keys(paramValuesRef.current).length > 0 ? { params: paramValuesRef.current } : {}),
+    };
+    worker.postMessage(request);
+  }
+
   function scheduleAutoRun(delay: number = 200) {
     clearAutoRun();
     autoRunTimerRef.current = window.setTimeout(() => {
@@ -348,9 +458,8 @@ export function App() {
     codeRef.current = nextCode;
     setCode(nextCode);
     setError(null);
+    setSensitivity(null);
 
-    // Named scripts keep their control values while editing. Unsaved/imported
-    // buffers are keyed by a content hash, so clear/reload values for the new code.
     if (presetIdRef.current === CUSTOM_BUFFER_ID) {
       const stored = loadParamValues(paramStorageKey(nextCode, CUSTOM_BUFFER_ID));
       paramValuesRef.current = stored;
@@ -359,47 +468,65 @@ export function App() {
     saveBuffer({ code: nextCode, presetId: presetIdRef.current });
   }
 
-  function handleSelectPreset(id: string) {
-    if (id === CUSTOM_BUFFER_ID) return;
-    const preset = findPreset(id, savedPresetsRef.current);
-    if (!preset) return;
+  function loadScenarioCode(
+    id: string,
+    nextCode: string,
+    nextParams?: ParamValues,
+    nextRuns?: number,
+  ) {
     clearAutoRun();
-    const stored = loadParamValues(paramStorageKey(preset.code, id));
-    codeRef.current = preset.code;
-    setCode(preset.code);
-    paramValuesRef.current = stored;
-    setParamValues(stored);
+    const key = paramStorageKey(nextCode, id);
+    const params = nextParams ?? loadParamValues(key);
+    if (nextParams) saveParamValues(key, nextParams);
+
+    codeRef.current = nextCode;
+    setCode(nextCode);
+    paramValuesRef.current = params;
+    setParamValues(params);
     presetIdRef.current = id;
     setPresetId(id);
-    saveBuffer({ code: preset.code, presetId: id });
+    if (nextRuns !== undefined && RUN_OPTIONS.includes(nextRuns)) {
+      runsRef.current = nextRuns;
+      setRuns(nextRuns);
+    }
+    saveBuffer({ code: nextCode, presetId: id });
     setError(null);
+    setSensitivity(null);
     executeRun({
-      code: preset.code,
-      params: stored,
-      runs: runsRef.current,
+      code: nextCode,
+      params,
+      runs: nextRuns ?? runsRef.current,
       timeoutSeconds: timeoutRef.current,
     });
   }
 
+  function handleSelectPreset(id: string) {
+    if (id === CUSTOM_BUFFER_ID) return;
+    const preset = findPreset(id, savedPresetsRef.current);
+    if (!preset) return;
+    loadScenarioCode(id, preset.code);
+  }
+
   function handleResetPreset() {
     const preset = findPreset(presetIdRef.current, savedPresetsRef.current) ?? PRESETS[0];
-    const id = preset.id;
-    clearAutoRun();
-    const stored = loadParamValues(paramStorageKey(preset.code, id));
-    codeRef.current = preset.code;
-    setCode(preset.code);
-    paramValuesRef.current = stored;
-    setParamValues(stored);
-    presetIdRef.current = id;
-    setPresetId(id);
-    saveBuffer({ code: preset.code, presetId: id });
-    setError(null);
-    executeRun({
-      code: preset.code,
-      params: stored,
-      runs: runsRef.current,
-      timeoutSeconds: timeoutRef.current,
-    });
+    loadScenarioCode(preset.id, preset.code);
+  }
+
+  function createSavedPreset(name: string, nextCode: string, description?: string) {
+    const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const newPreset: SavedPreset = {
+      id,
+      name,
+      ...(description ? { description } : {}),
+      code: nextCode,
+      createdAt: new Date().toISOString(),
+    };
+    const next = [...savedPresetsRef.current, newPreset];
+    savedPresetsRef.current = next;
+    setSavedPresets(next);
+    saveSavedPresets(next);
+    loadScenarioCode(id, nextCode, {});
+    return id;
   }
 
   function handleSavePreset() {
@@ -423,23 +550,26 @@ export function App() {
     presetIdRef.current = id;
     setPresetId(id);
     saveBuffer({ code: codeRef.current, presetId: id });
+    showToast(`Saved "${name}".`);
   }
 
-  function handleDeletePreset() {
-    const target = savedPresetsRef.current.find((preset) => preset.id === presetIdRef.current);
+  function handleDeletePresetById(targetId: string) {
+    const target = savedPresetsRef.current.find((preset) => preset.id === targetId);
     if (!target) return;
     if (!window.confirm(`Delete saved preset "${target.name}"?`)) return;
     const next = savedPresetsRef.current.filter((preset) => preset.id !== target.id);
     savedPresetsRef.current = next;
     setSavedPresets(next);
     saveSavedPresets(next);
-    presetIdRef.current = CUSTOM_BUFFER_ID;
-    setPresetId(CUSTOM_BUFFER_ID);
-    // Keep the current code and control values as the unsaved buffer.
-    saveParamValues(paramStorageKey(codeRef.current, CUSTOM_BUFFER_ID), {
-      ...paramValuesRef.current,
-    });
-    saveBuffer({ code: codeRef.current, presetId: CUSTOM_BUFFER_ID });
+    if (presetIdRef.current === target.id) {
+      presetIdRef.current = CUSTOM_BUFFER_ID;
+      setPresetId(CUSTOM_BUFFER_ID);
+      saveParamValues(paramStorageKey(codeRef.current, CUSTOM_BUFFER_ID), {
+        ...paramValuesRef.current,
+      });
+      saveBuffer({ code: codeRef.current, presetId: CUSTOM_BUFFER_ID });
+    }
+    showToast(`Deleted "${target.name}".`);
   }
 
   function handleParamChange(id: string, value: ParamValue) {
@@ -494,6 +624,43 @@ export function App() {
     saveSettings(next);
   }
 
+  async function handleShareLink() {
+    const preset = findPreset(presetIdRef.current, savedPresetsRef.current);
+    const url = await buildShareUrl({
+      v: 1,
+      name: preset?.name ?? 'Shared FIRE Scenario',
+      code: codeRef.current,
+      params: paramValuesRef.current,
+      runs: runsRef.current,
+    });
+    try {
+      window.history.replaceState(null, '', url);
+    } catch {
+      // Ignore history API restrictions in embedded frames.
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      setShareCopied(true);
+      window.setTimeout(() => setShareCopied(false), 2200);
+      showToast('Shareable link copied to clipboard!');
+    } catch {
+      showToast('Share link written to browser address bar.');
+    }
+  }
+
+  function handleJumpToError(line: number, column?: number) {
+    setExploreMode(false);
+    setLeftTab('code');
+    setJumpTarget({ line, column, nonce: Date.now() });
+  }
+
+  function handlePinBaseline(steps: SimStep[], summary: SimulationSummary) {
+    const preset = findPreset(presetIdRef.current, savedPresetsRef.current);
+    const label = preset?.name ?? 'Current run';
+    setBaseline({ label, steps, summary });
+    showToast(`Pinned "${label}" as comparison baseline.`);
+  }
+
   function handleExportJs() {
     const preset = findPreset(presetIdRef.current, savedPresetsRef.current);
     const slug = (preset?.name ?? 'fuego-scenario')
@@ -512,8 +679,7 @@ export function App() {
     if (currentResult && current) {
       const merged: ParamValues = {};
       for (const definition of currentResult.paramDefinitions) {
-        merged[definition.id] =
-          paramValuesRef.current[definition.id] ?? definition.default;
+        merged[definition.id] = paramValuesRef.current[definition.id] ?? definition.default;
       }
       params = merged;
     }
@@ -570,26 +736,8 @@ export function App() {
         saveSettings(nextSettings);
       }
 
-      const newPresetId = CUSTOM_BUFFER_ID;
-      const key = paramStorageKey(newCode, newPresetId);
-      const params = importedParams ?? loadParamValues(key);
-      if (importedParams) saveParamValues(key, importedParams);
-
-      clearAutoRun();
-      codeRef.current = newCode;
-      setCode(newCode);
-      paramValuesRef.current = params;
-      setParamValues(params);
-      presetIdRef.current = newPresetId;
-      setPresetId(newPresetId);
-      saveBuffer({ code: newCode, presetId: newPresetId });
-      setError(null);
-      executeRun({
-        code: newCode,
-        params,
-        runs: runsRef.current,
-        timeoutSeconds: timeoutRef.current,
-      });
+      loadScenarioCode(CUSTOM_BUFFER_ID, newCode, importedParams);
+      showToast(`Imported "${file.name}".`);
     } catch (caught) {
       setError({
         name: 'ImportError',
@@ -616,6 +764,29 @@ export function App() {
   useEffect(() => {
     if (initialRunStartedRef.current) return;
     initialRunStartedRef.current = true;
+
+    const hash = window.location.hash;
+    if (hash && hash.startsWith('#s=')) {
+      void decodeSharedScenario(hash).then((shared) => {
+        if (shared) {
+          loadScenarioCode(CUSTOM_BUFFER_ID, shared.code, shared.params, shared.runs);
+          showToast(
+            shared.name ? `Loaded shared scenario "${shared.name}".` : 'Loaded shared scenario.',
+          );
+          return;
+        }
+        if (!initial.lastRun) {
+          executeRun({
+            code: codeRef.current,
+            params: paramValuesRef.current,
+            runs: runsRef.current,
+            timeoutSeconds: timeoutRef.current,
+          });
+        }
+      });
+      return;
+    }
+
     if (!initial.lastRun) {
       executeRun({
         code: codeRef.current,
@@ -624,7 +795,6 @@ export function App() {
         timeoutSeconds: timeoutRef.current,
       });
     }
-    // Runs once on mount; executeRun only reads refs and stable setters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -633,14 +803,9 @@ export function App() {
       if (autoRunTimerRef.current !== null) window.clearTimeout(autoRunTimerRef.current);
       if (deadlineRef.current !== null) window.clearTimeout(deadlineRef.current);
       if (tickerRef.current !== null) window.clearInterval(tickerRef.current);
-      const worker = workerRef.current;
-      workerRef.current = null;
-      if (worker) {
-        worker.onmessage = null;
-        worker.onerror = null;
-        worker.onmessageerror = null;
-        worker.terminate();
-      }
+      if (toastTimerRef.current !== null) window.clearTimeout(toastTimerRef.current);
+      terminateWorker();
+      terminateSensitivityWorker();
     },
     [],
   );
@@ -681,28 +846,13 @@ export function App() {
   };
 
   const selectedPreset = findPreset(presetId, savedPresets);
+  const activePresetName = selectedPreset?.name ?? 'Unsaved scenario';
   const selectedDescription = selectedPreset?.description ?? 'Saved custom scenario.';
   const presetDescription = selectedPreset
     ? code === selectedPreset.code
       ? selectedDescription
       : `Unsaved edits to "${selectedPreset.name}". ${selectedDescription}`
     : 'Unsaved or imported scenario. Use Save to keep it as a named preset.';
-
-  const presetOptions: PresetOption[] = [
-    ...(presetId === CUSTOM_BUFFER_ID
-      ? [{ id: CUSTOM_BUFFER_ID, name: 'Unsaved buffer', group: 'Current' as const }]
-      : []),
-    ...PRESETS.map((preset) => ({
-      id: preset.id,
-      name: preset.name,
-      group: 'Built-in' as const,
-    })),
-    ...savedPresets.map((preset) => ({
-      id: preset.id,
-      name: preset.name,
-      group: 'Saved' as const,
-    })),
-  ];
 
   const result = lastRun?.result ?? null;
   const currency = result?.currency ?? 'CAD';
@@ -714,6 +864,8 @@ export function App() {
     ...defaultValuesFromDefinitions(activeParamDefinitions),
     ...paramValues,
   };
+
+  const effectiveLeftPct = exploreMode ? Math.min(34, leftPct) : leftPct;
 
   return (
     <div className="app-shell">
@@ -728,9 +880,44 @@ export function App() {
           </div>
         </div>
         <div className="header-actions">
+          <div className="segmented header-mode-toggle" role="group" aria-label="Workspace mode">
+            <button
+              type="button"
+              className={!exploreMode ? 'segmented-btn active' : 'segmented-btn'}
+              onClick={() => setExploreMode(false)}
+              title="Studio mode: full Controls & Monaco Code tabs"
+            >
+              <PanelLeftIcon size={12} />
+              Studio
+            </button>
+            <button
+              type="button"
+              className={exploreMode ? 'segmented-btn active' : 'segmented-btn'}
+              onClick={() => {
+                setExploreMode(true);
+                setLeftTab('controls');
+              }}
+              title="Explore mode: focus on live Controls & wide charts"
+            >
+              Explore
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="ghost-button compact-button"
+            onClick={() => {
+              void handleShareLink();
+            }}
+            title="Copy a self-contained shareable URL with your script and control values"
+          >
+            {shareCopied ? <CheckIcon size={14} /> : <ShareIcon size={14} />}
+            <span>{shareCopied ? 'Copied!' : 'Share'}</span>
+          </button>
+
           <span className="local-badge" title="All calculations run in your browser and work offline">
             <span className="local-dot" aria-hidden="true" />
-            Local · Offline-ready
+            Local · Offline
           </span>
           <button
             type="button"
@@ -749,21 +936,32 @@ export function App() {
         className="workspace"
         ref={workspaceRef}
         style={{
-          gridTemplateColumns: `minmax(0, ${leftPct}fr) 8px minmax(0, ${100 - leftPct}fr)`,
+          gridTemplateColumns: `minmax(0, ${effectiveLeftPct}fr) 8px minmax(0, ${100 - effectiveLeftPct}fr)`,
         }}
       >
-        <section className="pane editor-pane-shell" aria-label="Scenario editor">
+        <section className="pane editor-pane-shell" aria-label="Scenario controls and editor">
           <EditorPane
-            presets={presetOptions}
-            presetId={presetId}
+            activePresetName={activePresetName}
             presetDescription={presetDescription}
-            onSelectPreset={handleSelectPreset}
+            onOpenScenarioModal={(tab = 'library') => {
+              setModalTab(tab);
+              setModalOpen(true);
+            }}
             onSavePreset={handleSavePreset}
-            onDeletePreset={handleDeletePreset}
+            onDeletePreset={() => handleDeletePresetById(presetId)}
             canDeletePreset={savedPresets.some((preset) => preset.id === presetId)}
             onResetPreset={handleResetPreset}
+            activeTab={leftTab}
+            onTabChange={setLeftTab}
+            exploreMode={exploreMode}
+            paramDefinitions={activeParamDefinitions}
+            paramValues={controlValues}
+            onParamChange={handleParamChange}
+            onParamReset={handleParamReset}
             code={code}
             onCodeChange={handleCodeChange}
+            error={error}
+            jumpTarget={jumpTarget}
             theme={settings.theme}
             fontSize={settings.fontSize}
             onFontSizeChange={handleFontSizeChange}
@@ -787,10 +985,10 @@ export function App() {
           className="splitter"
           role="separator"
           aria-orientation="vertical"
-          aria-label="Resize editor and results panes"
+          aria-label="Resize controls and results panes"
           aria-valuemin={SPLITTER_MIN}
           aria-valuemax={SPLITTER_MAX}
-          aria-valuenow={Math.round(leftPct)}
+          aria-valuenow={Math.round(effectiveLeftPct)}
           tabIndex={0}
           onPointerDown={handleSplitterPointerDown}
           onPointerMove={handleSplitterPointerMove}
@@ -814,15 +1012,45 @@ export function App() {
                 ? { runs: lastRun.runs, elapsedMs: lastRun.elapsedMs, ranAt: lastRun.ranAt }
                 : null
             }
-            paramValues={controlValues}
             paramDefinitions={activeParamDefinitions}
-            onParamChange={handleParamChange}
-            onParamReset={handleParamReset}
+            baseline={baseline}
+            onPinBaseline={handlePinBaseline}
+            onUnpinBaseline={() => setBaseline(null)}
+            sensitivity={sensitivity}
+            sensitivityRunning={sensitivityRunning}
+            onRunSensitivity={handleRunSensitivity}
+            onJumpToError={handleJumpToError}
             onExportCsv={handleExportCsv}
             onRun={() => executeRun()}
           />
         </section>
       </main>
+
+      <ScenarioModal
+        key={`${modalOpen}-${modalTab}`}
+        open={modalOpen}
+        initialTab={modalTab}
+        activePresetId={presetId}
+        savedPresets={savedPresets}
+        onClose={() => setModalOpen(false)}
+        onSelectPreset={handleSelectPreset}
+        onDuplicatePreset={(name, nextCode, desc) => {
+          createSavedPreset(name, nextCode, desc);
+          showToast(`Created "${name}".`);
+        }}
+        onDeletePreset={handleDeletePresetById}
+        onCreateFromWizard={(name, nextCode) => {
+          createSavedPreset(name, nextCode, 'Generated with Quick Start Wizard');
+          setLeftTab('controls');
+          showToast(`Generated "${name}"!`);
+        }}
+      />
+
+      {toast ? (
+        <div className="toast-banner" role="status" aria-live="polite">
+          {toast}
+        </div>
+      ) : null}
     </div>
   );
 }
