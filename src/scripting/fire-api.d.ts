@@ -272,6 +272,8 @@ interface FireConfig {
   stages?: LifeStageConfig[];
   /** Zero-hook FIRE automation: auto-retire, auto-coast milestone, and auto-sweep surplus. */
   autoFire?: boolean | AutoFireConfig;
+  /** Automatically generate Controls when config.params is omitted. Default: true. */
+  autoControls?: boolean;
 }
 
 interface AutoFireConfig {

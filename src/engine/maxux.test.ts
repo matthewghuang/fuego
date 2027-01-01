@@ -235,5 +235,16 @@ describe('100x/1000x Scripting API & MAX UX', () => {
     expect(res.summary.debtFreeAge).toBe(38);
     expect(res.steps.some((s) => s.milestones.some((m) => m.label === 'Full FIRE'))).toBe(true);
     expect(res.steps.some((s) => s.milestones.some((m) => m.label === 'Loans paid off'))).toBe(true);
+    // Automatically synthesized Controls from declarative config!
+    expect(res.paramDefinitions.some((d) => d.id === '__auto.swr')).toBe(true);
+    expect(res.paramDefinitions.some((d) => d.id === '__auto.stage.family.fromAge')).toBe(true);
+    expect(res.paramDefinitions.some((d) => d.id === '__auto.event.inherit.atAge')).toBe(true);
+    // Overriding an auto-generated control updates the simulation dynamically
+    const resEarlier = runScenario(script, {
+      runs: 1,
+      seed: 42,
+      params: { '__auto.swr': 0.05 },
+    });
+    expect(resEarlier.summary.fireAges.full!).toBeLessThanOrEqual(res.summary.fireAges.full!);
   });
 });

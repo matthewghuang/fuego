@@ -1,4 +1,5 @@
 import { createActions } from './actions';
+import { applyAutoParamOverrides, deriveAutoParamDefinitions } from './autoControls';
 import {
   normalizeAllocation,
   normalizeConfig,
@@ -278,12 +279,24 @@ export class FireEngine {
       seed: options.seed,
       isMonteCarlo: options.isMonteCarlo,
     };
-    this.paramDefinitions = this.cfg.params.map((definition) => ({
+    const explicitDefs = this.cfg.params.map((definition) => ({
       ...definition,
       ...(definition.options ? { options: definition.options.map((option) => ({ ...option })) } : {}),
       ...(definition.showIf ? { showIf: { ...definition.showIf } } : {}),
     }));
+    const shouldAutoControls =
+      rawConfig.autoControls === true || (rawConfig.autoControls !== false && explicitDefs.length === 0);
+    if (shouldAutoControls) {
+      const seenIds = new Set(explicitDefs.map((d) => d.id));
+      const autoDefs = deriveAutoParamDefinitions(this.cfg).filter((d) => !seenIds.has(d.id));
+      this.paramDefinitions = [...explicitDefs, ...autoDefs];
+    } else {
+      this.paramDefinitions = explicitDefs;
+    }
     this.paramValues = resolveParamValues(this.paramDefinitions, options.params);
+    if (shouldAutoControls) {
+      applyAutoParamOverrides(this.cfg, this.paramValues);
+    }
 
     for (const account of this.cfg.accounts) {
       this.accounts.set(account.id, {
