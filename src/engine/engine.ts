@@ -18,6 +18,7 @@ import {
   assertPositive,
   assertUnitRate,
   effectiveTaxRateFor,
+  fireNumber,
   periodicRate,
   roundAge,
 } from './finance';
@@ -228,6 +229,7 @@ export class FireEngine {
   private readonly carryforwardUpdatedStep = new Map<string, number>();
   private readonly activeStageExpenses = new Map<string, Set<string>>();
   private readonly activeStageIncomes = new Map<string, Set<string>>();
+  private readonly retiredIncomes = new Set<string>();
   private taxFilers = 1;
   private baseTaxBrackets: TaxBracket[] | null = null;
   private pendingEvents: TimelineEvent[] = [];
@@ -358,6 +360,7 @@ export class FireEngine {
 
       const isYearStart = periods === 1 || step % periods === 0;
       const isYearEnd = periods === 1 || step % periods === periods - 1;
+      this.processDeclarativeIncomes();
       this.processDeclarativeStagesAndEvents(actions);
       if (isYearStart) this.callHook(script.onYearStart, actions);
       if (periods === 12) this.callHook(script.onMonthStart, actions);
@@ -365,7 +368,6 @@ export class FireEngine {
       this.serviceDebts();
       this.payExpenses();
       this.applyMarketGrowth();
-
       // Inflation accrues over the step; end hooks observe the new price level.
       this.inflationFactor = Math.pow(1 + this.cfg.inflationRate, (step + 1) / periods);
 
@@ -505,6 +507,108 @@ export class FireEngine {
       }
     });
   }
+  private processDeclarativeIncomes(): void {
+    for (const [id, inc] of Object.entries(this.cfg.incomes)) {
+      const hasRule =
+        inc.schedule !== undefined ||
+        inc.fromAge !== undefined ||
+        inc.toAge !== undefined ||
+        inc.fromYear !== undefined ||
+        inc.toYear !== undefined ||
+        inc.growth !== undefined;
+      if (!hasRule) continue;
+      if (this.retiredIncomes.has(id)) {
+        this.incomes.delete(id);
+        continue;
+      }
+
+      let active = true;
+      if (inc.fromAge !== undefined && this.age + 1e-9 < inc.fromAge) active = false;
+      if (inc.toAge !== undefined && this.age + 1e-9 >= inc.toAge) active = false;
+      if (inc.fromYear !== undefined && this.year < inc.fromYear) active = false;
+      if (inc.toYear !== undefined && this.year > inc.toYear) active = false;
+
+      if (!active) {
+        this.incomes.delete(id);
+        continue;
+      }
+
+      const opts: SetIncomeOptions = {
+        currency: inc.currency,
+        taxable: inc.taxable,
+        inflationIndexed: inc.inflationIndexed,
+        active: inc.active,
+      };
+
+      if (inc.schedule && inc.schedule.length > 0) {
+        this.setIncomeSchedule(id, inc.schedule, opts);
+      } else {
+        let amount = inc.amount;
+        if (inc.growth !== undefined && inc.growth !== 0) {
+          const startCoord =
+            inc.fromAge !== undefined
+              ? this.age - inc.fromAge
+              : inc.fromYear !== undefined
+                ? this.year - inc.fromYear
+                : this.age - this.cfg.startAge;
+          amount *= Math.pow(1 + inc.growth, Math.max(0, startCoord));
+        }
+        this.setIncome(id, amount, opts);
+      }
+    }
+  }
+
+  resolveStageFireTarget(options?: { taxMargin?: number; discountRate?: number; swr?: number }): number {
+    const swr = options?.swr ?? this.cfg.swr;
+    const taxMargin = options?.taxMargin ?? 0;
+    const discountRate = options?.discountRate ?? 0.035;
+    const params = Object.freeze({ ...this.paramValues });
+    const sim = createSimSnapshotFromState(this.toSnapshotState());
+
+    const spendAtAge = (targetAge: number): number => {
+      const targetYear = this.cfg.startYear + Math.round(targetAge - this.cfg.startAge);
+      const buckets = new Map<string, number>();
+      for (const [id, exp] of Object.entries(this.cfg.expenseBuckets)) {
+        buckets.set(id, exp.amount * crossRate(this.fxRates, exp.currency, this.cfg.currency));
+      }
+      for (const stage of this.cfg.stages) {
+        const fromAge = this.resolveNumOrFn(stage.fromAge, params);
+        const toAge = this.resolveNumOrFn(stage.toAge, params);
+        const fromYear = this.resolveNumOrFn(stage.fromYear, params);
+        const toYear = this.resolveNumOrFn(stage.toYear, params);
+        let active = true;
+        if (fromAge !== undefined && targetAge + 1e-9 < fromAge) active = false;
+        if (toAge !== undefined && targetAge + 1e-9 >= toAge) active = false;
+        if (fromYear !== undefined && targetYear < fromYear) active = false;
+        if (toYear !== undefined && targetYear > toYear) active = false;
+        if (!active) continue;
+        if (stage.removeExpenses) {
+          for (const id of stage.removeExpenses) buckets.delete(id);
+        }
+        if (stage.expenses) {
+          const map = typeof stage.expenses === 'function' ? stage.expenses(params, sim) : stage.expenses;
+          for (const [id, amt] of Object.entries(map)) buckets.set(id, amt);
+        }
+      }
+      let total = 0;
+      for (const amt of buckets.values()) total += amt;
+      return total;
+    };
+
+    const longTermSpend = spendAtAge(this.cfg.endAge);
+    const base = fireNumber(longTermSpend, swr);
+    let pvBridge = 0;
+    const startA = Math.floor(this.age);
+    const endA = Math.floor(this.cfg.endAge);
+    for (let a = startA; a < endA; a += 1) {
+      const delta = spendAtAge(a) - longTermSpend;
+      if (delta > 0) {
+        const t = a - startA + 1;
+        pvBridge += delta / Math.pow(1 + discountRate, t);
+      }
+    }
+    return (base + pvBridge) * (1 + taxMargin);
+  }
 
   resolveGuardrail(options?: GuardrailOptions): number {
     const key = options?.key ?? 'default';
@@ -513,7 +617,6 @@ export class FireEngine {
     const cut = options?.cut ?? 0.1;
     const assetClass = options?.assetClass ?? 'equities';
     const dd = this.drawdowns[assetClass] ?? 0;
-
     let active = this.guardrailStates.get(key) ?? false;
     if (!active && dd < trigger) {
       active = true;
@@ -915,6 +1018,8 @@ export class FireEngine {
       reachedMilestones: new Set(this.reachedMilestones),
       paramValues: { ...this.paramValues },
       guardrailResolver: (options?: GuardrailOptions) => this.resolveGuardrail(options),
+      stageFireTargetResolver: (options?: { taxMargin?: number; discountRate?: number; swr?: number }) =>
+        this.resolveStageFireTarget(options),
     };
   }
 
@@ -1595,7 +1700,10 @@ export class FireEngine {
     const keepActive = readOptionBoolean(opts, 'keepActiveIncomes', false);
     if (!keepActive) {
       for (const [id, income] of [...this.incomes.entries()]) {
-        if (income.active) this.incomes.delete(id);
+        if (income.active) {
+          this.incomes.delete(id);
+          this.retiredIncomes.add(id);
+        }
       }
     }
     const phase = typeof opts.phase === 'string' && opts.phase.trim() ? opts.phase.trim() : 'retired';

@@ -121,12 +121,24 @@ export interface DebtConfig {
 export interface IncomeConfig {
   id: string;
   /** Annual amount in source currency, real (today's) terms when inflationIndexed is true. */
-  amount: number;
+  amount?: number;
   taxable?: boolean;
   currency?: string;
   inflationIndexed?: boolean;
   /** Active income (salary) vs passive income (rental, pension). Defaults to true. */
   active?: boolean;
+  /** Optional inclusive start age for this income. */
+  fromAge?: number;
+  /** Optional exclusive end age for this income. */
+  toAge?: number;
+  /** Optional inclusive start calendar year. */
+  fromYear?: number;
+  /** Optional inclusive end calendar year. */
+  toYear?: number;
+  /** Optional real annual growth rate after start. */
+  growth?: number;
+  /** Optional interpolated keyframe schedule (replaces manual setIncomeSchedule calls). */
+  schedule?: IncomeKeyframe[];
 }
 
 export interface ExpenseConfig {
@@ -424,7 +436,8 @@ export interface FireSim {
     futureSpends: number[],
     discountRate?: number,
   ): number;
-
+  /** Zero-math bridge-adjusted FIRE target computed automatically from config.stages. */
+  stageFireTarget(options?: { taxMargin?: number; discountRate?: number; swr?: number }): number;
   marketReturn(assetClass?: string): number;
   drawdown(assetClass?: string): number;
   rollingReturn(years: number, assetClass?: string): number;

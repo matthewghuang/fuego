@@ -10,6 +10,7 @@ import type {
 } from '../engine/types';
 import { formatDuration } from '../lib/format';
 import { buildGhostHintDecorations } from '../lib/inlayHints';
+import { extractAgeRangeFromLine, type CodeAgeRange } from '../scripting/codeActions';
 import { lintFireScript } from '../scripting/linter';
 import { MONACO_THEME_NAMES, type EditorTheme } from '../scripting/monacoSetup';
 import { ApiQuickInsert } from './ApiQuickInsert';
@@ -64,6 +65,7 @@ interface EditorPaneProps {
   jumpTarget: EditorJumpTarget | null;
   inspectedStep?: SimStep | null;
   currency?: string;
+  onCursorAgeRangeChange?: (range: CodeAgeRange | null) => void;
   theme: EditorTheme;
   fontSize: number;
   onFontSizeChange: (fontSize: number) => void;
@@ -105,6 +107,7 @@ export function EditorPane({
   jumpTarget,
   inspectedStep = null,
   currency = 'USD',
+  onCursorAgeRangeChange,
   theme,
   fontSize,
   onFontSizeChange,
@@ -129,7 +132,8 @@ export function EditorPane({
   const ghostDecorationsRef = useRef<editor.IEditorDecorationsCollection | null>(null);
   const runRef = useRef(onRun);
   runRef.current = onRun;
-
+  const cursorRangeCbRef = useRef(onCursorAgeRangeChange);
+  cursorRangeCbRef.current = onCursorAgeRangeChange;
   const lintIssues = useMemo(() => lintFireScript(code), [code]);
 
   const modifiedParamCount = paramDefinitions.filter(
@@ -148,6 +152,12 @@ export function EditorPane({
     ghostDecorationsRef.current = instance.createDecorationsCollection([]);
     instance.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => {
       runRef.current();
+    });
+    instance.onDidChangeCursorPosition((event) => {
+      const model = instance.getModel();
+      if (!model) return;
+      const lineText = model.getLineContent(event.position.lineNumber);
+      cursorRangeCbRef.current?.(extractAgeRangeFromLine(lineText));
     });
   };
 
@@ -507,6 +517,16 @@ export function EditorPane({
                 title="Toggle live inline Ghost Values synced to Timeline Scrubber"
               >
                 Ghost
+              </button>
+              <button
+                type="button"
+                className="ghost-button compact-button"
+                onClick={() => {
+                  void editorRef.current?.getAction('editor.action.formatDocument')?.run();
+                }}
+                title="Format script (Shift+Alt+F)"
+              >
+                Format
               </button>
               <button
                 type="button"

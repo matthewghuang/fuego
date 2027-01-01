@@ -176,8 +176,8 @@ interface DebtConfig {
 
 interface IncomeConfig {
   id: string;
-  /** Annual amount in source currency, real when inflationIndexed is true. Prorated for monthly steps. */
-  amount: number;
+  /** Annual amount in source currency, real when inflationIndexed is true. Optional when schedule is provided. */
+  amount?: number;
   /** Withhold income tax using config.tax. Default: true. */
   taxable?: boolean;
   currency?: string;
@@ -185,6 +185,18 @@ interface IncomeConfig {
   inflationIndexed?: boolean;
   /** Active income (salary) vs passive/rental income. Default: true. */
   active?: boolean;
+  /** Optional inclusive start age. */
+  fromAge?: number;
+  /** Optional exclusive end age. */
+  toAge?: number;
+  /** Optional inclusive start year. */
+  fromYear?: number;
+  /** Optional inclusive end year. */
+  toYear?: number;
+  /** Optional real annual growth rate after start. */
+  growth?: number;
+  /** Optional interpolated keyframe schedule (replaces manual setIncomeSchedule calls). */
+  schedule?: IncomeKeyframe[];
 }
 
 interface ExpenseConfig {
@@ -467,7 +479,8 @@ interface FireSim {
   yearsUntil(targetBalance: number, realReturn?: number, annualContribution?: number): number;
   /** Bridge-adjusted FIRE number: steady-state FIRE target + PV of temporary higher-spend years. */
   bridgeFireNumber(longTermSpend: number, swr: number, futureSpends: number[], discountRate?: number): number;
-  /** Latest completed/current step return for an asset class (default "equities"). */
+  /** Zero-math bridge-adjusted FIRE target computed automatically from config.stages. */
+  stageFireTarget(options?: { taxMargin?: number; discountRate?: number; swr?: number }): number;
   marketReturn(assetClass?: string): number;
   /** Latest peak-to-trough drop for an asset class, from 0 to -1 (for example -0.22). */
   drawdown(assetClass?: string): number;

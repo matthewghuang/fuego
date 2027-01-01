@@ -91,6 +91,7 @@ export interface SimSnapshotState {
   reachedMilestones: Set<string>;
   paramValues: ParamValues;
   guardrailResolver?: (options?: GuardrailOptions) => number;
+  stageFireTargetResolver?: (options?: { taxMargin?: number; discountRate?: number; swr?: number }) => number;
 }
 
 const FIRE_MODES: Record<string, true> = {
@@ -447,6 +448,14 @@ export function createSimSnapshotFromState(state: SimSnapshotState): FireSim {
         }
       }
       return base + pvBridge;
+    },
+    stageFireTarget(options?: { taxMargin?: number; discountRate?: number; swr?: number }) {
+      if (state.stageFireTargetResolver) return state.stageFireTargetResolver(options);
+      const swr = options?.swr ?? state.swr;
+      const margin = 1 + (options?.taxMargin ?? 0);
+      let currentSpend = 0;
+      for (const exp of Object.values(state.expenses)) currentSpend += stepExpenseReporting(state, exp) * state.periodsPerYear;
+      return fireNumber(currentSpend, swr) * margin;
     },
     marketReturn(assetClass: string = 'equities') {
       requireAssetClass(state, assetClass);

@@ -18,6 +18,7 @@ import { crossRate } from './snapshot';
 import type {
   AllocationWeights,
   FireExpenseTargets,
+  IncomeKeyframe,
   LifeEventConfig,
   LifeStageConfig,
   MarketAssumption,
@@ -67,6 +68,12 @@ export interface NormalizedIncome {
   taxable: boolean;
   inflationIndexed: boolean;
   active: boolean;
+  fromAge?: number;
+  toAge?: number;
+  fromYear?: number;
+  toYear?: number;
+  growth?: number;
+  schedule?: IncomeKeyframe[];
 }
 
 export interface NormalizedExpense {
@@ -526,7 +533,8 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
       if (!isRecord(raw)) throw new Error(`config.incomes[${index}] must be an object.`);
       const id = readString(raw.id, `config.incomes[${index}].id`);
       if (incomes[id]) throw new Error(`Duplicate income source id "${id}".`);
-      const amount = raw.amount;
+      const schedule = Array.isArray(raw.schedule) ? (raw.schedule as IncomeKeyframe[]) : undefined;
+      const amount = raw.amount ?? (schedule ? 0 : undefined);
       assertNonNegative(amount, `config.incomes[${index}].amount`);
       const incomeCurrency =
         raw.currency === undefined
@@ -542,6 +550,12 @@ export function normalizeConfig(input: unknown): ResolvedConfig {
           true,
         ),
         active: readOptionalBoolean(raw.active, `config.incomes[${index}].active`, true),
+        ...(typeof raw.fromAge === 'number' ? { fromAge: raw.fromAge } : {}),
+        ...(typeof raw.toAge === 'number' ? { toAge: raw.toAge } : {}),
+        ...(typeof raw.fromYear === 'number' ? { fromYear: raw.fromYear } : {}),
+        ...(typeof raw.toYear === 'number' ? { toYear: raw.toYear } : {}),
+        ...(typeof raw.growth === 'number' ? { growth: raw.growth } : {}),
+        ...(schedule ? { schedule } : {}),
       };
     });
   }

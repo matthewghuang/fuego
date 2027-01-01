@@ -10,6 +10,7 @@ import type {
 } from '../engine/types';
 import { formatDuration } from '../lib/format';
 import type { DisplayBasis } from '../lib/money';
+import type { CodeAgeRange } from '../scripting/codeActions';
 import { AccountMixChart } from './AccountMixChart';
 import { CashFlowChart } from './CashFlowChart';
 import { ComparisonMatrix } from './ComparisonMatrix';
@@ -75,6 +76,7 @@ interface ResultsPaneProps {
   onRun: () => void;
   onOpenGoalSeek?: () => void;
   onInsertEventSnippet?: (snippet: string) => void;
+  highlightedAgeRange?: CodeAgeRange | null;
 }
 const PATH_ORDER: RepresentativePathKey[] = ['p50', 'deterministic', 'p10', 'p90', 'run0'];
 
@@ -115,6 +117,7 @@ export function ResultsPane({
   onRun,
   onOpenGoalSeek,
   onInsertEventSnippet,
+  highlightedAgeRange = null,
 }: ResultsPaneProps) {
   const [pathKey, setPathKey] = useState<RepresentativePathKey>('p50');
   const location = error ? formatLocation(error) : null;
@@ -514,6 +517,7 @@ export function ResultsPane({
                   basis={basis}
                   baselineLabel={baseline?.label}
                   selectedStepIndex={safeScrubIndex}
+                  highlightedAgeRange={highlightedAgeRange}
                   onSelectStep={(idx) => onScrub(idx, true)}
                 />
                 {result.monteCarlo ? (

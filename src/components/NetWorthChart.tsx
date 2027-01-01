@@ -21,6 +21,7 @@ import {
 import { CHART_COLORS, PHASE_LEGEND, phaseColor } from '../lib/chartTheme';
 import { formatAge, formatCompactMoney, formatCurrency } from '../lib/format';
 import { scaleMoney, type DisplayBasis } from '../lib/money';
+import type { CodeAgeRange } from '../scripting/codeActions';
 
 interface NetWorthChartProps {
   steps: SimStep[];
@@ -29,9 +30,9 @@ interface NetWorthChartProps {
   baselineSteps?: SimStep[] | null;
   baselineLabel?: string | null;
   selectedStepIndex?: number | null;
+  highlightedAgeRange?: CodeAgeRange | null;
   onSelectStep?: (index: number) => void;
 }
-
 interface NetWorthPoint {
   index: number;
   year: number;
@@ -207,7 +208,6 @@ function NetWorthTooltip({ active, payload, currency, baselineLabel }: NetWorthT
     </div>
   );
 }
-
 export function NetWorthChart({
   steps,
   currency,
@@ -215,13 +215,12 @@ export function NetWorthChart({
   baselineSteps,
   baselineLabel,
   selectedStepIndex,
+  highlightedAgeRange,
   onSelectStep,
 }: NetWorthChartProps) {
   const baselineByYear = useMemo(() => {
     if (!baselineSteps || baselineSteps.length === 0) return null;
-    const map = new Map<number, SimStep>();
-    for (const step of baselineSteps) map.set(step.year, step);
-    return map;
+    return new Map(baselineSteps.map((s) => [s.year, s]));
   }, [baselineSteps]);
 
   const data = useMemo<NetWorthPoint[]>(
@@ -329,6 +328,35 @@ export function NetWorthChart({
                 />
               );
             })}
+            {highlightedAgeRange && data.length > 0 ? (() => {
+              const startIdx = data.findIndex((p) => p.age >= highlightedAgeRange.fromAge - 1e-6);
+              if (startIdx < 0) return null;
+              const endAge = highlightedAgeRange.toAge ?? highlightedAgeRange.fromAge;
+              let endIdx = startIdx;
+              if (endAge > highlightedAgeRange.fromAge) {
+                const foundEnd = data.findIndex((p) => p.age >= endAge - 1e-6);
+                endIdx = foundEnd >= 0 ? foundEnd : data.length - 1;
+              }
+              return endIdx > startIdx ? (
+                <ReferenceArea
+                  x1={startIdx}
+                  x2={endIdx}
+                  fill={CHART_COLORS.accent}
+                  fillOpacity={0.14}
+                  stroke={CHART_COLORS.accent}
+                  strokeOpacity={0.45}
+                  strokeDasharray="3 3"
+                  ifOverflow="hidden"
+                />
+              ) : (
+                <ReferenceLine
+                  x={startIdx}
+                  stroke={CHART_COLORS.accent}
+                  strokeWidth={1.6}
+                  strokeOpacity={0.7}
+                />
+              );
+            })() : null}
             {selectedStepIndex !== null &&
             selectedStepIndex !== undefined &&
             selectedStepIndex >= 0 &&
@@ -342,7 +370,6 @@ export function NetWorthChart({
             ) : null}
             <XAxis
               dataKey="index"
-              type="number"
               domain={[0, maxIndex]}
               ticks={ticks}
               allowDecimals={false}

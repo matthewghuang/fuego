@@ -65,6 +65,7 @@ import {
   type SavedPreset,
   type StoredRun,
 } from './lib/storage';
+import type { CodeAgeRange } from './scripting/codeActions';
 import { DEFAULT_PRESET_ID, PRESETS } from './scripting/presets';
 
 const CUSTOM_BUFFER_ID = '__buffer__';
@@ -170,6 +171,7 @@ export function App() {
   const [modalTab, setModalTab] = useState<'library' | 'wizard'>('library');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [goalSeekOpen, setGoalSeekOpen] = useState(false);
+  const [cursorAgeRange, setCursorAgeRange] = useState<CodeAgeRange | null>(null);
   const [baseline, setBaseline] = useState<PinnedBaseline | null>(null);
   const [sensitivity, setSensitivity] = useState<SensitivityResult | null>(null);
   const [sensitivityRunning, setSensitivityRunning] = useState(false);
@@ -1255,6 +1257,7 @@ export function App() {
             jumpTarget={jumpTarget}
             inspectedStep={inspectedStep}
             currency={currency}
+            onCursorAgeRangeChange={setCursorAgeRange}
             theme={settings.theme}
             fontSize={settings.fontSize}
             onFontSizeChange={handleFontSizeChange}
@@ -1327,6 +1330,7 @@ export function App() {
             onRun={() => executeRun()}
             onOpenGoalSeek={() => setGoalSeekOpen(true)}
             onInsertEventSnippet={handleInsertEventSnippet}
+            highlightedAgeRange={cursorAgeRange}
           />
         </section>
       </main>

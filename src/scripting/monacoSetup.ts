@@ -8,9 +8,9 @@ import {
 import { loader } from '@monaco-editor/react';
 import EditorWorker from 'monaco-editor/editor/editor.worker?worker';
 import TsWorker from 'monaco-editor/languages/features/typescript/ts.worker?worker';
+import { registerFireCodeActions } from './codeActions';
 import { fireApiDts } from './fireApiDts';
 import { FIRE_SNIPPETS } from './snippets';
-
 export type EditorTheme = 'dark' | 'light';
 
 export const MONACO_THEME_NAMES: Record<EditorTheme, string> = {
@@ -189,4 +189,5 @@ export function setupMonaco(): void {
   defineThemes();
   configureJavaScriptDefaults();
   registerSnippets();
+  registerFireCodeActions(monaco);
 }

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildGhostHintDecorations } from '../lib/inlayHints';
+import { extractAgeRangeFromLine } from '../scripting/codeActions';
 import { lintFireScript } from '../scripting/linter';
 import { coastBaristaFullCode } from '../scripting/presets/coastBaristaFull';
 import { solveGoalSeek } from './goalSeek';
@@ -138,12 +139,54 @@ describe('100x/1000x Scripting API & MAX UX', () => {
     expect(hints.length).toBeGreaterThan(0);
     expect(hints[0].text).toContain(`@ age ${Math.round(res.steps[5].age)}`);
   });
-
   it('solveGoalSeek finds parameter adjustments to retire earlier', () => {
     const res = runScenario(coastBaristaFullCode, { runs: 1, seed: 42 });
     const baseFireAge = res.summary.fireAges.full!;
     const goal = solveGoalSeek(coastBaristaFullCode, res.paramValues, Math.max(30, baseFireAge - 2), 42);
     expect(goal.suggestions.length).toBeGreaterThan(0);
     expect(goal.suggestions[0].resultingFireAge).toBeLessThanOrEqual(Math.max(30, baseFireAge - 2));
+  });
+
+  it('supports declarative config.incomes (schedule/fromAge/growth) and sim.stageFireTarget()', () => {
+    const script = `
+      const config = {
+        startAge: 22, endAge: 88, startYear: 2027, currency: 'CAD', swr: 0.04,
+        tax: { preset: 'CA', filers: 1 },
+        accounts: [
+          { id: 'cash', balance: 10000, cashEquivalent: true },
+          { id: 'tfsa', balance: 25000, taxTreatment: 'tax_free' }
+        ],
+        incomes: [
+          { id: 'my_income', schedule: [{ year: 2027, amount: 20000 }, { year: 2028, amount: 60000 }, { year: 2032, amount: 100000, growthAfter: 0.01 }] },
+          { id: 'partner', amount: 80000, fromAge: 28, growth: 0.01 }
+        ],
+        expenseBuckets: [{ id: 'rent', amount: 12000 }, { id: 'living', amount: 15000 }],
+        stages: [
+          { id: 'family', fromAge: 32, toAge: 52, expenses: { rent: 36000, living: 44000 } },
+          { id: 'empty', fromAge: 52, expenses: { rent: 10000, living: 40000 } }
+        ]
+      };
+      function onYearStart(sim, actions) {
+        const target = sim.stageFireTarget({ taxMargin: 0.08 });
+        actions.once('retire', sim.year >= 2028 && sim.netLiquidWorth() >= target, () => actions.retire());
+      }
+      function onYearEnd(sim, actions) {
+        if (sim.phase() !== 'retired') actions.sweepSurplus('cash', 10000, ['tfsa']);
+      }
+    `;
+    const res = runScenario(script, { runs: 1, seed: 42 });
+    expect(Math.round(res.steps[0].activeIncome)).toBe(20000);
+    expect(Math.round(res.steps[1].activeIncome)).toBe(60000);
+    // At age 28 (index 6), partner income joins
+    expect(res.steps[6].incomeBySource.partner).toBeCloseTo(80000, 0);
+    // Retired automatically via stageFireTarget
+    expect(res.steps.some((s) => s.phase === 'retired')).toBe(true);
+  });
+
+  it('extractAgeRangeFromLine parses stage, event, and conditional age expressions', () => {
+    expect(extractAgeRangeFromLine('{ id: "family", fromAge: 32, toAge: 52 }')).toEqual({ fromAge: 32, toAge: 52 });
+    expect(extractAgeRangeFromLine('{ id: "inherit", atAge: 52 }')).toEqual({ fromAge: 52, toAge: 52 });
+    expect(extractAgeRangeFromLine('if (sim.age >= 28 && sim.age < 32)')).toEqual({ fromAge: 28, toAge: 32 });
+    expect(extractAgeRangeFromLine('const x = 42;')).toBeNull();
   });
 });
